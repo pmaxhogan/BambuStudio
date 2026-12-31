@@ -219,6 +219,8 @@ struct Planner
     double                    bodies_found { 0. };
     // By split output: how far its body moved in the part.
     std::map<OutputId, Vec3d> body_moved;
+    // The same for ShellLinks::slid, which only the warning about paint goes by.
+    std::set<OutputId>        body_slid;
     std::string part_name(const ModelVolume &volume) const
     {
         const auto n = std::count_if(live.begin(), live.end(), [&volume](const Live &l) { return l.match.op >= 0 && l.v->get_object() == volume.get_object(); });
@@ -573,8 +575,31 @@ void Planner::plan_pieces(const SolidPlan &solid)
     // plan_splits() has looked at the oldest version that a piece shows.
     const int                                     base      = current_version(solid.solid);
     const std::map<OutputId, Vec3d>               from_base = body_moved;
+    const std::set<OutputId>                      slid_from_base = body_slid;
     std::set<OutputId>                            seen;
     std::map<std::pair<OutputId, int>, PiecePlan> computed; // copies of a piece share the mesh. By the version that they show
+    // Did the part move in its file since this version? SolidPlan::moved tells that of the oldest one only, and nothing when the
+    // project has the new version already. With the same rule as in plan_file().
+    std::map<int, bool> moves;
+    const auto          moved_since = [&](int version) {
+        const SolidVersion &        v   = record.versions[version];
+        const indexed_triangle_set *was = mesh_of(v);
+        if (solid.moved || !was)
+            return true; // without the mesh nobody can say that it did not
+        if (version == base && !solid.catch_up)
+            return false;
+        const auto [it, first] = moves.try_emplace(version, v.follow != solid.follow);
+        if (first && !it->second) {
+            const double  triangles = double(was->indices.size() + solid.mesh.indices.size());
+            MoveCertainty certain;
+            if (plan.work.moves >= MaxMovesCompared || plan.work.moves_triangles + triangles > MaxMovesComparedTriangles)
+                return it->second = true; // nobody looks, so nobody can say that it did not
+            ++plan.work.moves;
+            plan.work.moves_triangles += triangles;
+            it->second = frame_shift(*was, solid.mesh, options, nullptr, nullptr, &certain) && (certain.enough || was_cut(solid.solid));
+        }
+        return it->second;
+    };
 
     for (const Live &l : live) {
         if (l.match.op < 0 || root_solid(journal, l.match.op, l.match.output) != solid.solid)
@@ -648,8 +673,10 @@ void Planner::plan_pieces(const SolidPlan &solid)
         if (it == computed.end()) {
             if (Pieces *old = solid.catch_up || older != base ? old_pieces(older) : nullptr)
                 move_bodies(solid, older, *old, now);
-            else if (!solid.catch_up)
+            else if (!solid.catch_up) {
                 body_moved = from_base;
+                body_slid  = slid_from_base;
+            }
             PiecePlan  p;
             const View view = derive_view(journal, id.first, id.second);
             p.solid         = solid.solid;
@@ -667,6 +694,7 @@ void Planner::plan_pieces(const SolidPlan &solid)
             const indexed_triangle_set *was  = old ? old->mesh(id) : nullptr;
             // The body of a split that this piece comes from, seen from here.
             for (OutputId from = id; from.first >= 0;) {
+                p.paint_moved |= body_slid.count(from) > 0;
                 if (const auto by = body_moved.find(from); by != body_moved.end())
                     p.body_moved = view.M.linear() * derive_view(journal, from.first, from.second).M.linear().inverse() * by->second;
                 const Input &in = journal.ops[from.first].inputs[journal.ops[from.first].outputs[from.second].input];
@@ -697,7 +725,8 @@ void Planner::plan_pieces(const SolidPlan &solid)
         p.object_name = for_plan(model.objects[l.object]->name);
         p.part_name   = part_name(*l.v);
         p.generation  = l.match.generation;
-        p.painted     = is_painted(*l.v);
+        // The paint of a body that moved goes with it, but not that on the faces of a cut that stayed.
+        p.paint_moved = options.keeps_paint && is_painted(*l.v) && (p.paint_moved || moved_since(older) || (p.body_moved != Vec3d::Zero() && !faces_in_out(derive_view(journal, p.op, p.output)).empty()));
         p.current     = fingerprint(l.v->mesh().its);
         // Parts of one object move with their bodies. An object of its own stays where the user put it.
         p.stay        = p.body_moved != Vec3d::Zero() && std::none_of(live.begin(), live.end(), [&](const Live &o) {
@@ -791,6 +820,7 @@ void Planner::move_bodies(const SolidPlan &solid, int version, Pieces &old, Piec
 {
     const Journal &journal = recipe.journal;
     body_moved.clear();
+    body_slid.clear();
     for (int s = 0; s < int(journal.ops.size()); ++s) {
         if (journal.ops[s].mode != Mode::Split || journal.ops[s].outputs.empty() || root_solid(journal, s, 0) != solid.solid)
             continue;
@@ -800,6 +830,8 @@ void Planner::move_bodies(const SolidPlan &solid, int version, Pieces &old, Piec
             const std::vector<int> &before = old.chosen({ s, o });
             if (!before.empty() && std::all_of(before.begin(), before.end(), [&links](int i) { return links.moved[size_t(i)] != Vec3d::Zero(); }))
                 body_moved[{ s, o }] = links.moved[size_t(before.front())];
+            if (std::any_of(before.begin(), before.end(), [&links](int i) { return links.slid[size_t(i)] != 0; }))
+                body_slid.insert({ s, o });
         }
     }
 }
@@ -1085,6 +1117,8 @@ void Planner::plan_splits(const SolidPlan &solid, int version, Pieces &old, Piec
                 body_moved[{ s, o }] = links.moved[size_t(before.front())];
                 find(Reason::BodyMoved, solid.solid, s, o, links.moved[size_t(before.front())].norm());
             }
+            if (std::any_of(before.begin(), before.end(), [&links](int i) { return links.slid[size_t(i)] != 0; }))
+                body_slid.insert({ s, o });
         }
         if (added.empty() || options.new_bodies == NewBodyPolicy::Drop)
             continue;

@@ -2539,8 +2539,8 @@ private:
     void write_entries()
     {
         // Meshes, several of them can be in one entry.
-        std::map<std::string, std::pair<std::string, TextEdits>> entries;
-        std::set<int>                                            plates;
+        std::map<std::string, std::pair<std::shared_ptr<const std::string>, TextEdits>> entries;
+        std::set<int> plates;
         for (const MeshChange &c : m_changes) {
             if (!c.changed())
                 continue;
@@ -2552,9 +2552,9 @@ private:
             if (!c.write_mesh)
                 continue;
             Span              whole, content;
-            const std::string text    = m_project.mesh_entry_text(c.key, whole, content);
+            const auto        text    = m_project.mesh_entry_text(c.key, whole, content);
             std::string       new_xml = c.cut ? c.cut->xml : c.old_mesh.paint.any() && m_policy.paint == "keep" ?
-                                            mesh_to_xml_with_paint(c.source->its, c.old_mesh, read_paint(std::string_view(text).substr(content.begin, content.size())), c.old_center - c.new_center, part_of(c).name) :
+                                            mesh_to_xml_with_paint(c.source->its, c.old_mesh, read_paint(std::string_view(*text).substr(content.begin, content.size())), c.old_center - c.new_center, part_of(c).name) :
                                             mesh_to_xml(c.source->its);
             if (c.key.entry == m_project.root_entry())
                 m_root_edits.replace(content, std::move(new_xml));
@@ -2568,7 +2568,7 @@ private:
             if (count < m_project.users(key))
                 continue;
             Span              whole, content;
-            const std::string text = m_project.mesh_entry_text(key, whole, content);
+            const auto        text = m_project.mesh_entry_text(key, whole, content);
             if (key.entry == m_project.root_entry())
                 m_root_edits.replace(whole, "");
             else {
@@ -2577,7 +2577,7 @@ private:
             }
         }
         for (const auto &[name, entry] : entries)
-            m_zip.replace[real_name(name)] = entry.second.apply(entry.first);
+            m_zip.replace[real_name(name)] = entry.second.apply(*entry.first);
 
         for (const AddedBody &a : m_cuts.added)
             for (const Instance &i : object(a.object).instances)

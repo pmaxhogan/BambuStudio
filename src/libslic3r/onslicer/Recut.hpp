@@ -448,6 +448,10 @@ struct TooManyAtOneEdge : TooMuchWork { TooManyAtOneEdge() : TooMuchWork("The fi
 // Where bodies share an edge, each pair of a forward and a backward triangle at it is looked at. More than this in one mesh are
 // refused with TooManyAtOneEdge, by all that takes a mesh apart. A mesh of 1,000,000 triangles of which each edge has four has 3 million.
 constexpr double MaxEdgePairs = 10e6;
+// To say whether a painted piece moved in its file, a plan compares this many older versions with the new one, and so many
+// triangles of both together. For the others it says that they may have. One takes 0.1 s with 4000 triangles, 0.7 s with 100000.
+constexpr size_t MaxMovesCompared         = 8;
+constexpr double MaxMovesComparedTriangles = 1e6;
 
 // The bodies of a file, in the order of their first triangles. Points at the same place count as one. Each triangle is in
 // one of the bodies, also one without an area. The surface of a hollow is a body of its own.
@@ -527,7 +531,7 @@ struct PiecePlan
     PieceSignals         signals;
     Vec3d                body_moved { Vec3d::Zero() };          // OUT frame, see Reason::BodyMoved
     bool                 stay { false };                        // an object of its own does not follow its body
-    bool                 painted { false };                     // in any layer
+    bool                 paint_moved { false };                 // painted, and the part or its body moved in the file since the version that this volume shows, or may have. Only with Options::keeps_paint
 };
 // Which bodies the piece of a split has now. Also for pieces that were cut again.
 struct SplitPlan
@@ -612,6 +616,8 @@ struct PlanWork
 {
     double done { 0. };                                         // 1 for each that a plane cut looks at, 1/3 in a section of a piece, 3 in a split
     double kept { 0. }, most_kept { 0. };                       // in the meshes of the pieces and bodies, at one time
+    size_t moves { 0 };                                         // see MaxMovesCompared
+    double moves_triangles { 0. };
 };
 struct RefreshPlan
 {

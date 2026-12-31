@@ -22,6 +22,10 @@ static std::atomic<size_t> s_looks { 0 };
 void   count_look() { ++s_looks; }
 size_t looked_at() { return s_looks; }
 
+static std::atomic<size_t> s_asked { 0 };
+void   count_asked() { ++s_asked; }
+size_t files_asked() { return s_asked; }
+
 static std::atomic<size_t> s_used_up { 0 };
 void   count_used_up() { ++s_used_up; }
 size_t used_up_made() { return s_used_up; }

@@ -1037,6 +1037,43 @@ TEST_CASE("Each mesh adds enough to the limit for the comparisons that it needs"
     CHECK(one.is_in_file(parts[1].mesh, own));
 }
 
+TEST_CASE("An entry with many meshes is taken apart once for all of them", "[onslicer][project][count]")
+{
+    const Folder folder;
+    const auto   object = [](const std::string &name, int parts, float first) {
+        FixtureObject out{ name, {}, { place({ 50, 50, 5 }) } };
+        for (int i = 0; i < parts; ++i)
+            out.parts.push_back({ name + std::to_string(i), bracket(first + float(i)) });
+        return out;
+    };
+    const std::string path = make_project(folder, "p.3mf", { object("a", 30, 20.f), object("b", 30, 60.f) }, {});
+    const Project     project(path);
+    std::set<std::string>      entries;
+    std::vector<MeshKey>       keys;
+    for (const Object &o : project.objects())
+        for (const Part &part : o.parts) {
+            keys.push_back(part.mesh);
+            entries.insert(part.mesh.entry);
+        }
+    REQUIRE(keys.size() == 60);
+    INFO(entries.size() << " entries");
+    const auto read = [&project](const MeshKey &key) { return triangle_set_hash(to_its(project.mesh(key))); };
+    std::vector<std::string> got;
+    for (const MeshKey &key : keys)
+        got.push_back(read(key));
+    std::printf("%zu meshes in %zu entries, taken apart %zu times\n", keys.size(), entries.size(), project.entry_reads());
+    CHECK(project.entry_reads() == entries.size());
+    CHECK(project.mesh_reads() == keys.size());
+    CHECK(std::set<std::string>(got.begin(), got.end()).size() == keys.size());
+    // In any order each one is what a look at it alone gives.
+    for (const size_t i : { 0, 59, 1, 58, 29, 30 }) {
+        const Project alone(path);
+        CHECK(triangle_set_hash(to_its(alone.mesh(keys[i]))) == got[i]);
+        CHECK(read(keys[i]) == got[i]);
+    }
+    CHECK_THROWS_WITH(project.mesh({ keys[0].entry, 999999 }), Catch::Contains("a part has no mesh in the archive: object 999999 in "));
+}
+
 TEST_CASE("An update looks once at a mesh that many parts with the name of a link share", "[onslicer][links][same-name]")
 {
     // One part has a mesh of its own, all others share another one. They are a question, or are left alone.

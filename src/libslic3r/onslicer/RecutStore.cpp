@@ -78,11 +78,13 @@ struct Stamp
 };
 static bool is_there(const fs::path &path)
 {
+    count_asked();
     boost::system::error_code ec;
     return fs::status(path, ec).type() != fs::file_not_found;
 }
 static std::optional<Stamp> stamp_of(const fs::path &path)
 {
+    count_asked();
     std::error_code             ec;
     const std::filesystem::path p(path.native());
     Stamp                       out;
@@ -139,6 +141,20 @@ static std::vector<std::string> files_in(Model &model, const std::string &folder
     return out;
 }
 
+// The names of all that is in the folder of the recorded meshes, in lower case: a disk may not tell the case apart. Nothing when
+// the folder cannot be read.
+static std::optional<std::set<std::string>> recorded_there(Model &model)
+{
+    boost::system::error_code ec;
+    std::set<std::string>     out;
+    fs::directory_iterator    it(in_project(model, SidecarFolder), ec);
+    if (ec == boost::system::errc::no_such_file_or_directory)
+        return out;
+    for (const fs::directory_iterator end; !ec && it != end; it.increment(ec))
+        out.insert(boost::algorithm::to_lower_copy(it->path().filename().string()));
+    return ec ? std::nullopt : std::optional<std::set<std::string>>(std::move(out));
+}
+
 static std::optional<std::string> record_of(const Model &model)
 {
     if (model.model_info)
@@ -179,8 +195,14 @@ std::shared_ptr<const ProjectState> project_state(Model &model)
     }
     for (const std::string &name : stored)
         stamps[std::string(LinkSources) + "/" + name];
+    // The record names each version that a part ever had, and most of these files are gone.
+    static const std::string                   In    = std::string(SidecarFolder) + "/";
+    const std::optional<std::set<std::string>> there = recorded_there(model);
+    const auto                                 is_gone = [&](const std::string &name) {
+        return there && boost::algorithm::starts_with(name, In) && there->count(name.substr(In.size())) == 0;
+    };
     for (auto &[name, stamp] : stamps)
-        stamp = stamp_of(in_project(model, name));
+        stamp = is_gone(name) ? std::nullopt : stamp_of(in_project(model, name));
     if (same_text && stamps == last_stamps && before->unread.empty())
         return before;
 
@@ -190,7 +212,7 @@ std::shared_ptr<const ProjectState> project_state(Model &model)
     out->links_known = links_known;
     for (const auto &[name, stamp] : stamps) {
         if (!stamp) {
-            if (is_there(in_project(model, name)))
+            if (!is_gone(name) && is_there(in_project(model, name)))
                 out->unread.insert(name);
             continue;
         }

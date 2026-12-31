@@ -388,24 +388,38 @@ size_t Project::users(const MeshKey &mesh) const
     return out;
 }
 
-std::string Project::mesh_entry_text(const MeshKey &key, Span &object, Span &mesh) const
+std::shared_ptr<const Project::MeshEntry> Project::read_entry(const std::string &name) const
 {
+    if (m_last_entry && m_last_entry->name == name)
+        return m_last_entry;
+    m_last_entry.reset(); // its text can be long
     // Many parts can be in the same entry, and one look at it is enough.
-    const bool  known = key.entry == m_root_entry || m_checked.count(key.entry) > 0;
-    std::string text  = !known ? read_checked(m_zip, key.entry, true) : key.entry == m_root_entry ? m_root_text : m_zip.read(key.entry);
-    m_checked.insert(key.entry);
-    const auto  root = parse_root(key.entry, "model", text, Opaque);
+    const bool known = name == m_root_entry || m_checked.count(name) > 0;
+    auto       out   = std::make_shared<MeshEntry>();
+    out->name        = name;
+    out->text        = std::make_shared<const std::string>(!known ? read_checked(m_zip, name, true) : name == m_root_entry ? m_root_text : m_zip.read(name));
+    m_checked.insert(name);
+    ++m_entry_reads;
+    const auto root = parse_root(name, "model", *out->text, Opaque);
     if (const std::string unit = root->value("unit"); !unit.empty() && unit != "millimeter")
-        throw Error("a mesh is not in millimeters: " + key.entry);
+        throw Error("a mesh is not in millimeters: " + name);
     if (const XmlElement *resources = root->child("resources"))
         for (const XmlElement *o : resources->all("object"))
-            if (to_int(o->value("id")) == key.id)
-                if (const XmlElement *m = o->child("mesh")) {
-                    object = o->whole;
-                    mesh   = m->content;
-                    return text;
-                }
-    throw Error("a part has no mesh in the archive: object " + std::to_string(key.id) + " in " + key.entry);
+            if (const XmlElement *m = o->child("mesh"))
+                out->objects.emplace(to_int(o->value("id")), std::make_pair(o->whole, m->content)); // the first one of an id counts
+    if (out->objects.size() > 1)
+        m_last_entry = out;
+    return out;
+}
+
+std::shared_ptr<const std::string> Project::mesh_entry_text(const MeshKey &key, Span &object, Span &mesh) const
+{
+    const std::shared_ptr<const MeshEntry> entry = read_entry(key.entry);
+    const auto                             found = entry->objects.find(key.id);
+    if (found == entry->objects.end())
+        throw Error("a part has no mesh in the archive: object " + std::to_string(key.id) + " in " + key.entry);
+    std::tie(object, mesh) = found->second;
+    return entry->text;
 }
 
 std::string Project::read_kept(const std::string &entry) const
@@ -463,10 +477,10 @@ std::shared_ptr<const indexed_triangle_set> Project::kept_as_exported(const std:
 Mesh Project::mesh(const MeshKey &key) const
 {
     ++m_mesh_reads;
-    Span              object, content;
-    const std::string text = mesh_entry_text(key, object, content);
+    Span       object, content;
+    const auto text = mesh_entry_text(key, object, content);
     try {
-        return parse_mesh(std::string_view(text).substr(content.begin, content.size()));
+        return parse_mesh(std::string_view(*text).substr(content.begin, content.size()));
     } catch (const Error &e) {
         throw Error(std::string(e.what()) + ": object " + std::to_string(key.id) + " in " + key.entry);
     }

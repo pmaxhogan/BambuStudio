@@ -28,6 +28,9 @@ size_t worked_out();
 // How often a part was looked at, to find its place in the record of cuts or whether it belongs to a link. For tests.
 void   count_look();
 size_t looked_at();
+// How often the disk was asked about one file, when the state of a project was looked at for undo. For tests.
+void   count_asked();
+size_t files_asked();
 // How often a record was gone through for the ids of its pieces. For tests.
 void   count_used_up();
 size_t used_up_made();

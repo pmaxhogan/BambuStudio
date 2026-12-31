@@ -574,6 +574,52 @@ TEST_CASE("A project keeps one mesh file for each link, and undo has the older o
     s.check(50.);
 }
 
+TEST_CASE("Undo asks the disk about the mesh files that are there, not about every version in the record", "[recut][links][store][count]")
+{
+    Stored     s;
+    Model &    model = s.p.project.model;
+    const auto in    = [&s](const std::string &id) { return boost::filesystem::path(s.aux) / CR::SidecarFolder / ("src-" + id + ".stl"); };
+    const auto id_of = [](size_t i) {
+        char out[40];
+        std::snprintf(out, sizeof(out), "%032zx", i);
+        return std::string(out);
+    };
+    // The files of older versions go when the project is saved, and the record keeps their names.
+    const auto asked = [&](size_t versions) {
+        CR::Journal journal = s.p.project.recipe.journal;
+        auto &      all     = journal.solids[0].versions;
+        for (size_t i = 0; i < versions; ++i)
+            all.insert(all.end() - 1, { id_of(i), Vec3d::Zero() });
+        model.model_info->metadata_items[CR::MetadataKey] = CR::to_json(journal);
+        const size_t start = CR::files_asked();
+        const auto   first = CR::project_state(model);
+        const size_t then  = CR::files_asked();
+        CHECK(CR::project_state(model) == first);
+        CHECK(first->unread.empty());
+        std::printf("%zu older versions: the disk is asked %zu times for the first state and %zu times for the next one\n", versions, then - start, CR::files_asked() - then);
+        return CR::files_asked() - start;
+    };
+    const size_t few = asked(10);
+    CHECK(asked(5000) == few);
+    // A file that comes later is found, one that goes is missed, and what is no file cannot be read.
+    const auto state = CR::project_state(model);
+    const std::string name = std::string(CR::SidecarFolder) + "/src-" + id_of(7) + ".stl";
+    CHECK(state->files.count(name) == 0);
+    REQUIRE(CR::write_solid(in(id_of(7)).string(), block()));
+    const auto later = CR::project_state(model);
+    CHECK(later != state);
+    CHECK(later->files.count(name) == 1);
+    boost::filesystem::remove(in(id_of(7)));
+    CHECK(CR::project_state(model)->files.count(name) == 0);
+    boost::filesystem::create_directories(in(id_of(7)));
+    CHECK(CR::project_state(model)->unread == std::set<std::string> { name });
+    // Without the folder nothing is there.
+    boost::filesystem::remove_all(in("x").parent_path());
+    const auto none = CR::project_state(model);
+    CHECK(none->unread.empty());
+    CHECK(std::none_of(none->files.begin(), none->files.end(), [](const auto &file) { return file.first.find(CR::SidecarFolder) == 0; }));
+}
+
 TEST_CASE("An update that stops after the first part is taken back as a whole", "[recut][links][store]")
 {
     // The undo stack belongs to the app. What it puts back is a copy of the model that keeps the ids, and the state.
@@ -3911,6 +3957,338 @@ TEST_CASE("After a move in the file the user is told that paint may be missing, 
         CHECK(after.painted < 0.6);
     else
         CHECK(after.painted == Approx(still.painted).margin(0.005)); // where paint ends a triangle is split down to a part of a millimeter
+}
+
+TEST_CASE("Paint stays on a body of a split that did not move, whatever another body of its file did", "[recut][links][paint][moved]")
+{
+    const WhenMoved answer = GENERATE(WhenMoved::Stay, WhenMoved::Follow);
+    INFO("stays " << (answer == WhenMoved::Stay));
+    const auto   shape  = [](double by) { return box({ 0., 0., by }, { 40., 40., 20. + by }) + box({ 60., 0., 8. }, { 70., 10., 18. }); };
+    Linked       p;
+    ModelObject *object = p.add("l_a", "a.stl", shape(0.));
+    REQUIRE(p.project.split(object).size() == 2);
+    const std::vector<ModelObject *> made = p.project.split_to_objects(object);
+    REQUIRE(made.size() == 2);
+    const size_t small = made[0]->volumes[0]->mesh().bounding_box().size().x() < 20. ? 0 : 1;
+    ModelVolume &v     = *made[small]->volumes[0];
+    CR::CutCall  call;
+    const Vec3d  on_plate = made[1 - small]->instances.front()->get_offset(); // a plane is told without it
+    call.C          = plane_at(Vec3d(20. - on_plate.x(), 20. - on_plate.y(), 10.), rotation_to(Vec3d::UnitX()));
+    call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+    int op          = -1;
+    REQUIRE(p.project.cut(made[1 - small], call, op).size() == 2);
+    REQUIRE(p.project.recorded.can_refresh);
+    paint_all(v);
+    const auto r = p.run({ p.update("l_a", "a.stl", shape(5.)) }, { answer, WhenUnsure::Apply });
+    INFO(r[0].message);
+    REQUIRE(r[0].status == LinkStatus::Updated);
+    CHECK(area_of(v.mesh().its) == Approx(600.));
+    CHECK(area_of(v.supported_facets.get_facets(v, EnforcerBlockerType::ENFORCER)) == Approx(600.));
+}
+
+TEST_CASE("Paint stays on both sides of a cut plate that got thicker on both sides", "[recut][links][paint][moved]")
+{
+    const auto   plate  = [](double more) { return box({ 0., 0., -more }, { 100., 100., 2. + more }); };
+    Linked       p;
+    const auto   pieces = p.cut(p.add("l_a", "a.stl", plate(0.)), 50.);
+    REQUIRE(pieces.size() == 2);
+    // The area of the large face that looks up, or down.
+    const auto   large  = [](const indexed_triangle_set &its, int side) {
+        double out = 0.;
+        for (const stl_triangle_vertex_indices &t : its.indices)
+            out += std::max(0., side * 0.5 * double((its.vertices[t[1]] - its.vertices[t[0]]).cross(its.vertices[t[2]] - its.vertices[t[0]]).z()));
+        return out;
+    };
+    for (ModelObject *o : pieces) {
+        ModelVolume &               v   = *o->volumes[0];
+        const indexed_triangle_set &its = v.mesh().its;
+        for (size_t f = 0; f < its.indices.size(); ++f)
+            if (const auto &t = its.indices[f]; its.vertices[t[0]].z() == its.vertices[t[1]].z() && its.vertices[t[0]].z() == its.vertices[t[2]].z())
+                v.supported_facets.set_triangle_from_string(int(f), "4");
+        REQUIRE(area_of(v.supported_facets.get_facets(v, EnforcerBlockerType::ENFORCER)) == Approx(10000.));
+    }
+    const auto r = p.run({ p.update("l_a", "a.stl", plate(1.)) }, { WhenMoved::Stay, WhenUnsure::Apply });
+    INFO(r[0].message);
+    REQUIRE(r[0].status == LinkStatus::Updated);
+    for (const ModelObject *o : pieces)
+        for (const int side : { -1, 1 }) {
+            const ModelVolume &v = *o->volumes[0];
+            INFO(o->name << (side > 0 ? " above" : " below"));
+            CHECK(v.mesh().bounding_box().size().z() == Approx(4.));
+            CHECK(large(v.supported_facets.get_facets(v, EnforcerBlockerType::ENFORCER), side) == Approx(5000.).epsilon(0.002));
+        }
+}
+
+TEST_CASE("Of an update that was not done nobody is told that paint may be missing", "[recut][links][paint][moved][store]")
+{
+    const std::string why   = GENERATE(as<std::string> {}, "", "asked", "left as it is", "refused", "record full", "not stored", "links full");
+    const std::string name  = GENERATE(as<std::string> {}, "a", "b"); // in one piece, and cut
+    INFO(name << ": " << why);
+    if (name == "a" && (why == "record full" || why == "not stored" || why == "left as it is"))
+        return; // a part in one piece needs no record, and nobody is asked about its shape
+    Stored            s;
+    Model &           model  = s.p.project.model;
+    CR::Recipe &      recipe = s.p.project.recipe;
+    REQUIRE(model.objects.size() == 3); // a.stl, and the two pieces of b.stl
+    ModelVolume *     v      = model.objects[name == "a" ? 0 : 1]->volumes[0];
+    paint_all(*v);
+    if (why == "refused")
+        v->seam_facets.set_triangle_from_string(0, std::string(66, '4') + std::string(65, '1'));
+    if (why == "record full")
+        almost_full(recipe.journal, 300);
+    s.store();
+    if (why == "links full")
+        s.p.links = filled(json::parse(s.p.links), 100);
+    const CR::UpdateAnswers answers { why == "asked" ? WhenMoved::Ask : WhenMoved::Stay, why == "left as it is" ? WhenUnsure::Skip : WhenUnsure::Apply };
+    // Another part is a question, and one that grew and moved is none.
+    const auto shape = why == "left as it is" ? moved(box({ 0., 0., 0. }, { 90., 12., 70. }), Vec3d(0., 0., 5.)) : moved(block(44.), Vec3d(0., 0., 5.));
+    auto       plans = CR::plan_links(model, recipe, s.p.links, { { "l_" + name, s.write(name, shape), "" } }, answers, [](const std::string &path) { return CR::read_source(path); }, s.aux);
+    std::optional<NoNewRecord> blocked;
+    if (why == "not stored")
+        blocked.emplace(s.aux, plans);
+    std::set<ObjectID> changed;
+    const auto         r = CR::apply_links(model, recipe, s.p.links, std::move(plans), changed, s.aux);
+    INFO(r[0].message);
+    CHECK(r[0].status == (why.empty() ? LinkStatus::Updated : why == "asked" ? LinkStatus::NeedsDecision : why == "left as it is" ? LinkStatus::Declined : why == "refused" ? LinkStatus::Refused : LinkStatus::Failed));
+    CHECK(changed.empty() == !why.empty());
+    CHECK(std::count_if(r[0].warnings.begin(), r[0].warnings.end(), [](const std::string &w) { return w.find("Paint may be missing on ") == 0; }) == (why.empty() ? 1 : 0));
+}
+
+namespace {
+double painted_share(const ModelVolume &v) { return area_of(v.supported_facets.get_facets(v, EnforcerBlockerType::ENFORCER)) / area_of(v.mesh().its); }
+std::string about_paint(const CR::LinkResult &r)
+{
+    std::string out;
+    for (const std::string &w : r.warnings)
+        out += w.find("aint") == std::string::npos ? "" : w;
+    return out;
+}
+std::string may_be_missing(const std::string &names) { return "Paint may be missing on " + names + ", as the part seems to have moved in its CAD file. Please check it."; }
+} // namespace
+
+TEST_CASE("A copy from before a move in the file loses paint when it gets the newest version, and the user is told", "[recut][links][paint][moved][copies]")
+{
+    const double    by     = GENERATE(0., 30.);
+    const bool      paint  = GENERATE(true, false);
+    const WhenMoved answer = GENERATE(WhenMoved::Stay, WhenMoved::Follow);
+    INFO("by " << by << ", painted " << paint << ", stays " << (answer == WhenMoved::Stay));
+    const auto shape  = [](double y) { return box({ 5., 5., 0. }, { 45., y, 20. }) + box({ 5., 5., 20. }, { 15., 15., 30. }); };
+    Linked     p;
+    Model &    model  = p.project.model;
+    const auto pieces = p.cut(p.add("l_a", "a.stl", shape(35.)));
+    REQUIRE(pieces.size() == 2);
+    Model      before;
+    if (paint)
+        paint_all(*pieces[0]->volumes[0]);
+    before.add_object(*pieces[0]);
+    const auto file = p.update("l_a", "a.stl", moved(shape(36.), Vec3d(0., by, 0.)));
+    REQUIRE(p.run({ file }, { answer, WhenUnsure::Apply })[0].status == LinkStatus::Updated);
+    ModelObject *copy = model.add_object(*before.objects[0]);
+    copy->name        = GENERATE("copy", "");
+    const auto r      = p.run({ file }, { answer, WhenUnsure::Apply });
+    INFO(r[0].message);
+    REQUIRE(r[0].status == LinkStatus::Updated);
+    CHECK(r[0].pieces == 1);
+    CHECK(about_paint(r[0]) == (paint && by != 0. ? may_be_missing(copy->name.empty() ? "a part" : "copy") : ""));
+    if (paint && answer == WhenMoved::Stay)
+        CHECK((painted_share(*copy->volumes[0]) < 0.6) == (by != 0.));
+}
+
+TEST_CASE("A part without a name is called a part where paint may be missing", "[recut][links][paint][moved]")
+{
+    Linked       p;
+    ModelObject *object = p.add("l_a", "a.stl", block());
+    paint_all(*object->volumes[0]);
+    object->name = "";
+    const auto r = p.run({ p.update("l_a", "a.stl", moved(block(), Vec3d(0., 0., 5.))) }, { WhenMoved::Stay, WhenUnsure::Apply });
+    REQUIRE(r[0].status == LinkStatus::Updated);
+    CHECK(about_paint(r[0]) == may_be_missing("a part"));
+    CHECK(CR::paint_may_be_missing({ "b", "" }) == may_be_missing("b, a part"));
+    CHECK(CR::paint_may_be_missing({}).empty());
+}
+
+TEST_CASE("A piece of a newer version loses paint when the part goes back to where an older piece shows it, and the user is told", "[recut][links][paint][moved][copies]")
+{
+    const double back = GENERATE(0., 30.); // 30: the newer pieces stay where they are, and the older one moves
+    INFO("the last file is at " << back);
+    const auto shape  = [](double y) { return box({ 5., 5., 0. }, { 45., y, 20. }) + box({ 5., 5., 20. }, { 15., 15., 30. }); };
+    Linked     p;
+    Model &    model  = p.project.model;
+    const auto pieces = p.cut(p.add("l_a", "a.stl", shape(35.)));
+    REQUIRE(pieces.size() == 2);
+    Model      before;
+    paint_all(*pieces[0]->volumes[0]);
+    before.add_object(*pieces[0]);
+    REQUIRE(p.run({ p.update("l_a", "a.stl", moved(shape(36.), Vec3d(0., 30., 0.))) }, { WhenMoved::Stay, WhenUnsure::Apply })[0].status == LinkStatus::Updated);
+    ModelObject *copy = model.add_object(*before.objects[0]);
+    copy->name        = "copy";
+    pieces[0]->name   = "newer";
+    paint_all(*pieces[0]->volumes[0]);
+    const auto r      = p.run({ p.update("l_a", "a.stl", moved(shape(37.), Vec3d(0., back, 0.))) }, { WhenMoved::Stay, WhenUnsure::Apply });
+    INFO(r[0].message);
+    REQUIRE(r[0].status == LinkStatus::Updated);
+    CHECK(r[0].pieces == 3);
+    const double newer = painted_share(*pieces[0]->volumes[0]), older = painted_share(*copy->volumes[0]);
+    INFO("newer " << newer << ", older " << older);
+    CHECK((back == 0. ? newer : older) < 0.6);
+    CHECK((back == 0. ? older : newer) > 0.8);
+    // Of a move from the oldest version each piece is told.
+    CHECK(about_paint(r[0]) == may_be_missing(back == 0. ? "newer" : "newer, copy"));
+}
+
+TEST_CASE("A body of a split that slid a short way loses paint, and the user is told", "[recut][links][paint][moved][split]")
+{
+    // Most of its surface still lies on the old place, so it is taken as one that is where it was. It goes along on the plate.
+    const double by     = GENERATE(7., 0.);
+    const bool   edited = GENERATE(false, true), objects = GENERATE(false, true); // the other body; each body is an object of its own
+    INFO("by " << by << ", the other body is edited " << edited << ", objects " << objects);
+    const auto   shape  = [](double x, double y) { return box({ 0., 0., 0. }, { 80., y, 40. }) + box({ 100. + x, 0., 0. }, { 140. + x, 20., 20. }); };
+    Linked       p;
+    ModelObject *object = p.add("l_a", "a.stl", shape(0., 80.));
+    REQUIRE(p.project.split(object).size() == 2);
+    if (objects)
+        REQUIRE(p.project.split_to_objects(object).size() == 2);
+    ModelVolume *v = nullptr;
+    for (ModelObject *o : p.project.model.objects)
+        for (ModelVolume *w : o->volumes) {
+            paint_all(*w);
+            if (w->mesh().bounding_box().size().x() < 60.)
+                v = w;
+        }
+    REQUIRE(v != nullptr);
+    v->name = v->get_object()->name = "small";
+    const Transform3d was = v->get_matrix();
+    const auto        r   = p.run({ p.update("l_a", "a.stl", shape(by, edited ? 81. : 80.)) }, { WhenMoved::Stay, WhenUnsure::Apply });
+    INFO(r[0].message);
+    REQUIRE(r[0].status == (by == 0. && !edited ? LinkStatus::Unchanged : LinkStatus::Updated));
+    CHECK((painted_share(*v) < 0.75) == (by != 0.));
+    CHECK(about_paint(r[0]) == (by != 0. ? may_be_missing("small") : ""));
+    CHECK((v->get_matrix().translation() - was.translation()).norm() == Approx(by).margin(1e-4));
+}
+
+TEST_CASE("Where the mesh of an older version is gone, nobody can say that a painted piece did not move", "[recut][links][paint][moved][copies]")
+{
+    const bool gone = GENERATE(true, false), copied = GENERATE(true, false); // the piece is a copy that shows the first version of two
+    INFO("the mesh is gone " << gone << ", a copy " << copied);
+    const auto shape  = [](double y) { return box({ 5., 5., 0. }, { 45., y, 20. }); };
+    Linked     p;
+    const auto pieces = p.cut(p.add("l_a", "a.stl", shape(35.)));
+    REQUIRE(pieces.size() == 2);
+    pieces[0]->name = "piece";
+    paint_all(*pieces[0]->volumes[0]);
+    if (copied) {
+        Model before;
+        before.add_object(*pieces[0]);
+        REQUIRE(p.run({ p.update("l_a", "a.stl", shape(36.)) }, { WhenMoved::Stay, WhenUnsure::Apply })[0].status == LinkStatus::Updated);
+        pieces[0]->volumes[0]->supported_facets.reset();
+        p.project.model.add_object(*before.objects[0]);
+    }
+    const CR::Solid &solid = p.project.recipe.journal.solids[0];
+    REQUIRE(solid.versions.size() == (copied ? 2 : 1));
+    if (gone)
+        REQUIRE(p.project.recipe.solids.erase(solid.versions.front().id) == 1);
+    const CR::RefreshPlan plan = CR::plan_refresh(p.project.model, p.project.recipe, std::vector<CR::RefreshEntry> { { shape(36.), { 0 } } });
+    CHECK(plan.pieces.size() == (copied ? 1 : 2));
+    CHECK(CR::painted_and_moved(plan) == (gone ? std::vector<std::string> { "piece" } : std::vector<std::string>()));
+}
+
+TEST_CASE("Only some older versions are compared for the warning about paint, and for the others it comes without that", "[recut][links][paint][moved][copies][count]")
+{
+    // Nothing moves here, so what is compared has no warning. Each copy is painted and shows a version of its own.
+    const int  versions = GENERATE(8, 11);
+    const auto shape    = [](int i) { return box({ 5., 5., 0. }, { 45., 35. + 0.5 * i, 20. }); };
+    Linked     p;
+    const auto pieces   = p.cut(p.add("l_a", "a.stl", shape(0)));
+    REQUIRE(pieces.size() == 2);
+    paint_all(*pieces[0]->volumes[0]);
+    Model      before;
+    for (int i = 0; i < versions; ++i) {
+        before.add_object(*pieces[0])->name = "copy " + std::to_string(i);
+        REQUIRE(p.run({ p.update("l_a", "a.stl", shape(i + 1)) }, { WhenMoved::Stay, WhenUnsure::Apply })[0].status == LinkStatus::Updated);
+    }
+    for (const ModelObject *o : before.objects)
+        p.project.model.add_object(*o);
+    const std::vector<CR::RefreshEntry> file { { shape(versions), { 0 } } };
+    CR::Options                         options;
+    const CR::RefreshPlan               plan = CR::plan_refresh(p.project.model, p.project.recipe, file, options);
+    INFO(versions << " versions");
+    CHECK(plan.pieces.size() == size_t(versions));
+    CHECK(plan.work.moves == CR::MaxMovesCompared);
+    CHECK(plan.work.moves_triangles < CR::MaxMovesComparedTriangles);
+    std::vector<std::string> rest;
+    for (int i = int(CR::MaxMovesCompared); i < versions; ++i)
+        rest.push_back("copy " + std::to_string(i));
+    CHECK(CR::painted_and_moved(plan) == rest);
+    const std::string said = CR::report(plan, p.project.recipe);
+    CHECK((said.find("aint") == std::string::npos) == rest.empty());
+    CHECK((rest.empty() || said.find(may_be_missing(boost::algorithm::join(rest, ", "))) != std::string::npos));
+    // As onslicer-cli asks: it deals with paint by itself.
+    options.keeps_paint            = false;
+    const CR::RefreshPlan for_tool = CR::plan_refresh(p.project.model, p.project.recipe, file, options);
+    CHECK(for_tool.pieces.size() == size_t(versions));
+    CHECK(for_tool.work.moves == 0);
+}
+
+TEST_CASE("With very many triangles an older version is not compared, and the warning about paint comes", "[recut][links][paint][moved][copies][count]")
+{
+    // The piece shows the second version and the copy the first one, and the part never moves.
+    const auto shape = [](double angle) { return moved(its_make_sphere(20., angle), Vec3d(25., 20., 20.)); };
+    const auto large = shape(0.0062);
+    REQUIRE(double(large.indices.size()) > CR::MaxMovesComparedTriangles);
+    Linked     p;
+    const auto pieces = p.cut(p.add("l_a", "a.stl", shape(0.3)));
+    REQUIRE(pieces.size() == 2);
+    Model      before;
+    before.add_object(*pieces[0])->name = "copy";
+    REQUIRE(p.run({ p.update("l_a", "a.stl", shape(0.2)) }, { WhenMoved::Stay, WhenUnsure::Apply })[0].status == LinkStatus::Updated);
+    p.project.model.add_object(*before.objects[0]);
+    pieces[0]->name = "piece";
+    pieces[0]->volumes[0]->supported_facets.set_triangle_from_string(0, "4");
+    const CR::RefreshPlan plan = CR::plan_refresh(p.project.model, p.project.recipe, std::vector<CR::RefreshEntry> { { large, { 0 } } });
+    CHECK(plan.pieces.size() == 3);
+    CHECK_FALSE(plan.has(CR::Reason::PartMoved));
+    CHECK(plan.work.moves == 0);
+    CHECK(CR::painted_and_moved(plan) == std::vector<std::string> { "piece" });
+}
+
+TEST_CASE("A body of a split that moved through its cut can lose paint, and the user is told", "[recut][links][paint][moved][split]")
+{
+    const bool is_cut = GENERATE(true, false);
+    INFO("cut " << is_cut);
+    // The large body stays. The other one is cut across x, and goes along x and off its place.
+    const auto   shape  = [](const Vec3d &by) { return box({ 0., 0., 0. }, { 80., 80., 40. }) + moved(box({ 100., 0., 0. }, { 140., 20., 20. }), by); };
+    Linked       p;
+    ModelObject *object = p.add("l_a", "a.stl", shape(Vec3d::Zero()));
+    REQUIRE(p.project.split(object).size() == 2);
+    std::vector<ModelObject *> made = p.project.split_to_objects(object);
+    REQUIRE(made.size() == 2);
+    const size_t small = made[0]->volumes[0]->mesh().bounding_box().size().x() < 60. ? 0 : 1;
+    std::vector<ModelObject *> pieces { made[small] };
+    if (is_cut) {
+        CR::CutCall call;
+        const Vec3d on_plate = made[small]->instances.front()->get_offset();
+        call.C          = plane_at(Vec3d(120. - on_plate.x(), 10. - on_plate.y(), 10.), rotation_to(Vec3d::UnitX()));
+        call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+        int op          = -1;
+        pieces          = p.project.cut(made[small], call, op);
+        REQUIRE(pieces.size() == 2);
+        REQUIRE(p.project.recorded.can_refresh);
+    }
+    for (ModelObject *o : p.project.model.objects)
+        for (ModelVolume *v : o->volumes)
+            paint_all(*v);
+    std::string names;
+    for (const ModelObject *o : pieces)
+        names += (names.empty() ? "" : ", ") + o->name;
+    const auto r = p.run({ p.update("l_a", "a.stl", shape(Vec3d(15., 30., 0.))) }, { WhenMoved::Stay, WhenUnsure::Apply });
+    INFO(r[0].message);
+    REQUIRE(r[0].status == LinkStatus::Updated);
+    double least = 1.;
+    for (const ModelObject *o : pieces)
+        least = std::min(least, painted_share(*o->volumes[0]));
+    INFO("painted " << least);
+    CHECK((least < 0.95) == is_cut);
+    CHECK(about_paint(r[0]) == (is_cut ? may_be_missing(names) : ""));
 }
 
 TEST_CASE("Pieces of the linked part in a cut that cannot be repeated stop the update, or stay and are named, which was a refusal before", "[recut][links][names][not_this][contour]")
