@@ -837,7 +837,7 @@ std::vector<std::string> painted_and_moved(const RefreshPlan &plan)
     std::vector<std::string> out;
     for (const PiecePlan &p : plan.pieces) {
         const std::string &name = p.part_name.empty() ? p.object_name : p.part_name;
-        if (p.painted && std::any_of(plan.solids.begin(), plan.solids.end(), [&p](const SolidPlan &s) { return s.solid == p.solid && s.moved; }) && std::find(out.begin(), out.end(), name) == out.end())
+        if (p.paint_moved && std::find(out.begin(), out.end(), name) == out.end())
             out.push_back(name);
     }
     return out;

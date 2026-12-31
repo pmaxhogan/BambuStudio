@@ -527,7 +527,7 @@ struct PiecePlan
     PieceSignals         signals;
     Vec3d                body_moved { Vec3d::Zero() };          // OUT frame, see Reason::BodyMoved
     bool                 stay { false };                        // an object of its own does not follow its body
-    bool                 painted { false };                     // in any layer
+    bool                 paint_moved { false };                 // painted, and the part or its body moved in the file since the version that this volume shows
 };
 // Which bodies the piece of a split has now. Also for pieces that were cut again.
 struct SplitPlan

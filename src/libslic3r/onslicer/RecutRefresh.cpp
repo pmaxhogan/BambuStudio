@@ -575,6 +575,20 @@ void Planner::plan_pieces(const SolidPlan &solid)
     const std::map<OutputId, Vec3d>               from_base = body_moved;
     std::set<OutputId>                            seen;
     std::map<std::pair<OutputId, int>, PiecePlan> computed; // copies of a piece share the mesh. By the version that they show
+    // Did the part move in its file since this version? SolidPlan::moved tells that of the oldest one only, and nothing when the
+    // project has the new version already. With the same rule as in plan_file().
+    std::map<int, bool> moves;
+    const auto          moved_since = [&](int version) {
+        if (solid.moved || (version == base && !solid.catch_up))
+            return solid.moved.has_value();
+        const SolidVersion &v           = record.versions[version];
+        const auto          [it, first] = moves.try_emplace(version, v.follow != solid.follow);
+        if (const indexed_triangle_set *was = first && !it->second ? mesh_of(v) : nullptr) {
+            MoveCertainty certain;
+            it->second = frame_shift(*was, solid.mesh, options, nullptr, nullptr, &certain) && (certain.enough || was_cut(solid.solid));
+        }
+        return it->second;
+    };
 
     for (const Live &l : live) {
         if (l.match.op < 0 || root_solid(journal, l.match.op, l.match.output) != solid.solid)
@@ -697,7 +711,8 @@ void Planner::plan_pieces(const SolidPlan &solid)
         p.object_name = for_plan(model.objects[l.object]->name);
         p.part_name   = part_name(*l.v);
         p.generation  = l.match.generation;
-        p.painted     = is_painted(*l.v);
+        // The paint of a body that moved goes with it, but not that on the faces of a cut that stayed.
+        p.paint_moved = is_painted(*l.v) && (moved_since(older) || (p.body_moved != Vec3d::Zero() && !faces_in_out(derive_view(journal, p.op, p.output)).empty()));
         p.current     = fingerprint(l.v->mesh().its);
         // Parts of one object move with their bodies. An object of its own stays where the user put it.
         p.stay        = p.body_moved != Vec3d::Zero() && std::none_of(live.begin(), live.end(), [&](const Live &o) {

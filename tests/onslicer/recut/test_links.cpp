@@ -4009,6 +4009,7 @@ TEST_CASE("Of an update that was not done nobody is told that paint may be missi
 }
 
 namespace {
+double painted_share(const ModelVolume &v) { return area_of(v.supported_facets.get_facets(v, EnforcerBlockerType::ENFORCER)) / area_of(v.mesh().its); }
 std::string about_paint(const CR::LinkResult &r)
 {
     std::string out;
@@ -4018,6 +4019,34 @@ std::string about_paint(const CR::LinkResult &r)
 }
 std::string may_be_missing(const std::string &names) { return "Paint may be missing on " + names + ", as the part seems to have moved in its CAD file. Please check it."; }
 } // namespace
+
+TEST_CASE("A copy from before a move in the file loses paint when it gets the newest version, and the user is told", "[recut][links][paint][moved][copies]")
+{
+    const double    by     = GENERATE(0., 30.);
+    const bool      paint  = GENERATE(true, false);
+    const WhenMoved answer = GENERATE(WhenMoved::Stay, WhenMoved::Follow);
+    INFO("by " << by << ", painted " << paint << ", stays " << (answer == WhenMoved::Stay));
+    const auto shape  = [](double y) { return box({ 5., 5., 0. }, { 45., y, 20. }) + box({ 5., 5., 20. }, { 15., 15., 30. }); };
+    Linked     p;
+    Model &    model  = p.project.model;
+    const auto pieces = p.cut(p.add("l_a", "a.stl", shape(35.)));
+    REQUIRE(pieces.size() == 2);
+    Model      before;
+    if (paint)
+        paint_all(*pieces[0]->volumes[0]);
+    before.add_object(*pieces[0]);
+    const auto file = p.update("l_a", "a.stl", moved(shape(36.), Vec3d(0., by, 0.)));
+    REQUIRE(p.run({ file }, { answer, WhenUnsure::Apply })[0].status == LinkStatus::Updated);
+    ModelObject *copy = model.add_object(*before.objects[0]);
+    copy->name        = GENERATE("copy", "");
+    const auto r      = p.run({ file }, { answer, WhenUnsure::Apply });
+    INFO(r[0].message);
+    REQUIRE(r[0].status == LinkStatus::Updated);
+    CHECK(r[0].pieces == 1);
+    CHECK(about_paint(r[0]) == (paint && by != 0. ? may_be_missing(copy->name.empty() ? "a part" : "copy") : ""));
+    if (paint && answer == WhenMoved::Stay)
+        CHECK((painted_share(*copy->volumes[0]) < 0.6) == (by != 0.));
+}
 
 TEST_CASE("A part without a name is called a part where paint may be missing", "[recut][links][paint][moved]")
 {
@@ -4030,6 +4059,75 @@ TEST_CASE("A part without a name is called a part where paint may be missing", "
     CHECK(about_paint(r[0]) == may_be_missing("a part"));
     CHECK(CR::paint_may_be_missing({ "b", "" }) == may_be_missing("b, a part"));
     CHECK(CR::paint_may_be_missing({}).empty());
+}
+
+TEST_CASE("A piece of a newer version loses paint when the part goes back to where an older piece shows it, and the user is told", "[recut][links][paint][moved][copies]")
+{
+    const double back = GENERATE(0., 30.); // 30: the newer pieces stay where they are, and the older one moves
+    INFO("the last file is at " << back);
+    const auto shape  = [](double y) { return box({ 5., 5., 0. }, { 45., y, 20. }) + box({ 5., 5., 20. }, { 15., 15., 30. }); };
+    Linked     p;
+    Model &    model  = p.project.model;
+    const auto pieces = p.cut(p.add("l_a", "a.stl", shape(35.)));
+    REQUIRE(pieces.size() == 2);
+    Model      before;
+    paint_all(*pieces[0]->volumes[0]);
+    before.add_object(*pieces[0]);
+    REQUIRE(p.run({ p.update("l_a", "a.stl", moved(shape(36.), Vec3d(0., 30., 0.))) }, { WhenMoved::Stay, WhenUnsure::Apply })[0].status == LinkStatus::Updated);
+    ModelObject *copy = model.add_object(*before.objects[0]);
+    copy->name        = "copy";
+    pieces[0]->name   = "newer";
+    paint_all(*pieces[0]->volumes[0]);
+    const auto r      = p.run({ p.update("l_a", "a.stl", moved(shape(37.), Vec3d(0., back, 0.))) }, { WhenMoved::Stay, WhenUnsure::Apply });
+    INFO(r[0].message);
+    REQUIRE(r[0].status == LinkStatus::Updated);
+    CHECK(r[0].pieces == 3);
+    const double newer = painted_share(*pieces[0]->volumes[0]), older = painted_share(*copy->volumes[0]);
+    INFO("newer " << newer << ", older " << older);
+    CHECK((back == 0. ? newer : older) < 0.6);
+    CHECK((back == 0. ? older : newer) > 0.8);
+    // Of a move from the oldest version each piece is told.
+    CHECK(about_paint(r[0]) == may_be_missing(back == 0. ? "newer" : "newer, copy"));
+}
+
+TEST_CASE("A body of a split that moved through its cut can lose paint, and the user is told", "[recut][links][paint][moved][split]")
+{
+    const bool is_cut = GENERATE(true, false);
+    INFO("cut " << is_cut);
+    // The large body stays. The other one is cut across x, and goes along x and off its place.
+    const auto   shape  = [](const Vec3d &by) { return box({ 0., 0., 0. }, { 80., 80., 40. }) + moved(box({ 100., 0., 0. }, { 140., 20., 20. }), by); };
+    Linked       p;
+    ModelObject *object = p.add("l_a", "a.stl", shape(Vec3d::Zero()));
+    REQUIRE(p.project.split(object).size() == 2);
+    std::vector<ModelObject *> made = p.project.split_to_objects(object);
+    REQUIRE(made.size() == 2);
+    const size_t small = made[0]->volumes[0]->mesh().bounding_box().size().x() < 60. ? 0 : 1;
+    std::vector<ModelObject *> pieces { made[small] };
+    if (is_cut) {
+        CR::CutCall call;
+        const Vec3d on_plate = made[small]->instances.front()->get_offset();
+        call.C          = plane_at(Vec3d(120. - on_plate.x(), 10. - on_plate.y(), 10.), rotation_to(Vec3d::UnitX()));
+        call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+        int op          = -1;
+        pieces          = p.project.cut(made[small], call, op);
+        REQUIRE(pieces.size() == 2);
+        REQUIRE(p.project.recorded.can_refresh);
+    }
+    for (ModelObject *o : p.project.model.objects)
+        for (ModelVolume *v : o->volumes)
+            paint_all(*v);
+    std::string names;
+    for (const ModelObject *o : pieces)
+        names += (names.empty() ? "" : ", ") + o->name;
+    const auto r = p.run({ p.update("l_a", "a.stl", shape(Vec3d(15., 30., 0.))) }, { WhenMoved::Stay, WhenUnsure::Apply });
+    INFO(r[0].message);
+    REQUIRE(r[0].status == LinkStatus::Updated);
+    double least = 1.;
+    for (const ModelObject *o : pieces)
+        least = std::min(least, painted_share(*o->volumes[0]));
+    INFO("painted " << least);
+    CHECK((least < 0.95) == is_cut);
+    CHECK(about_paint(r[0]) == (is_cut ? may_be_missing(names) : ""));
 }
 
 TEST_CASE("Pieces of the linked part in a cut that cannot be repeated stop the update, or stay and are named, which was a refusal before", "[recut][links][names][not_this][contour]")
