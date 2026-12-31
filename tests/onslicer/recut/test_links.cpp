@@ -574,6 +574,52 @@ TEST_CASE("A project keeps one mesh file for each link, and undo has the older o
     s.check(50.);
 }
 
+TEST_CASE("Undo asks the disk about the mesh files that are there, not about every version in the record", "[recut][links][store][count]")
+{
+    Stored     s;
+    Model &    model = s.p.project.model;
+    const auto in    = [&s](const std::string &id) { return boost::filesystem::path(s.aux) / CR::SidecarFolder / ("src-" + id + ".stl"); };
+    const auto id_of = [](size_t i) {
+        char out[40];
+        std::snprintf(out, sizeof(out), "%032zx", i);
+        return std::string(out);
+    };
+    // The files of older versions go when the project is saved, and the record keeps their names.
+    const auto asked = [&](size_t versions) {
+        CR::Journal journal = s.p.project.recipe.journal;
+        auto &      all     = journal.solids[0].versions;
+        for (size_t i = 0; i < versions; ++i)
+            all.insert(all.end() - 1, { id_of(i), Vec3d::Zero() });
+        model.model_info->metadata_items[CR::MetadataKey] = CR::to_json(journal);
+        const size_t start = CR::files_asked();
+        const auto   first = CR::project_state(model);
+        const size_t then  = CR::files_asked();
+        CHECK(CR::project_state(model) == first);
+        CHECK(first->unread.empty());
+        std::printf("%zu older versions: the disk is asked %zu times for the first state and %zu times for the next one\n", versions, then - start, CR::files_asked() - then);
+        return CR::files_asked() - start;
+    };
+    const size_t few = asked(10);
+    CHECK(asked(5000) == few);
+    // A file that comes later is found, one that goes is missed, and what is no file cannot be read.
+    const auto state = CR::project_state(model);
+    const std::string name = std::string(CR::SidecarFolder) + "/src-" + id_of(7) + ".stl";
+    CHECK(state->files.count(name) == 0);
+    REQUIRE(CR::write_solid(in(id_of(7)).string(), block()));
+    const auto later = CR::project_state(model);
+    CHECK(later != state);
+    CHECK(later->files.count(name) == 1);
+    boost::filesystem::remove(in(id_of(7)));
+    CHECK(CR::project_state(model)->files.count(name) == 0);
+    boost::filesystem::create_directories(in(id_of(7)));
+    CHECK(CR::project_state(model)->unread == std::set<std::string> { name });
+    // Without the folder nothing is there.
+    boost::filesystem::remove_all(in("x").parent_path());
+    const auto none = CR::project_state(model);
+    CHECK(none->unread.empty());
+    CHECK(std::none_of(none->files.begin(), none->files.end(), [](const auto &file) { return file.first.find(CR::SidecarFolder) == 0; }));
+}
+
 TEST_CASE("An update that stops after the first part is taken back as a whole", "[recut][links][store]")
 {
     // The undo stack belongs to the app. What it puts back is a copy of the model that keeps the ids, and the state.
