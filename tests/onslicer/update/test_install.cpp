@@ -570,19 +570,7 @@ TEST_CASE("A package is unpacked, and refused when a link leads out of it", "[up
     const fs::path state = temp.path / "state", source = temp.path / "source", app = source / "App", package = temp.path / "package.zip";
     REQUIRE(prepare_state_folder(state, error));
     make_app(app);
-    const auto pack = [&] {
-        ChildProcess tool;
-#ifdef __APPLE__
-        REQUIRE(tool.start({ "/usr/bin/ditto", "-c", "-k", "--keepParent", app.string(), package.string() }, error));
-#elif defined(_WIN32)
-        wchar_t system[MAX_PATH] = L"";
-        GetSystemDirectoryW(system, MAX_PATH);
-        REQUIRE(tool.start({ path_to_utf8(fs::path(system) / "tar.exe"), "-a", "-cf", path_to_utf8(package), "-C", path_to_utf8(source), "App" }, error, {}, true));
-#else
-        REQUIRE(tool.start({ "/usr/bin/zip", "-qry", package.string(), "App" }, error, source.string()));
-#endif
-        REQUIRE(tool.wait(60.) == 0);
-    };
+    const auto pack = [&] { pack_app(source, "App", package); };
     pack();
     const std::optional<fs::path> fresh = unpack(package, state, error);
     REQUIRE(fresh);

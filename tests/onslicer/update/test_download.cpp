@@ -2,6 +2,8 @@
 
 #include "test_utils.hpp"
 
+#include "onslicer/update/FileList.hpp"
+
 #include <boost/asio.hpp>
 #include <boost/asio/ssl.hpp>
 #include <curl/curl.h>
@@ -18,6 +20,7 @@
 
 using namespace Slic3r::Onslicer;
 using boost::asio::ip::tcp;
+namespace fs = std::filesystem;
 
 namespace {
 
@@ -156,6 +159,48 @@ Release release_of(const Server &server, const std::string &data)
     return r;
 }
 
+#ifdef _WIN32
+const char HELPER_PLACE[] = "onslicer-updater.exe", PROGRAM_PLACE[] = "bambu-studio.exe";
+#elif defined(__APPLE__)
+const char HELPER_PLACE[] = "Contents/MacOS/onslicer-updater", PROGRAM_PLACE[] = "Contents/MacOS/BambuStudio";
+#else
+const char HELPER_PLACE[] = "onslicer-updater", PROGRAM_PLACE[] = "bambu-studio";
+#endif
+
+// An installed app and the package of its next version, which the user stops while it is made ready.
+struct Stopped
+{
+    TempFolder     temp;
+    Server         server;
+    const fs::path app = temp.path / "App", state = state_folder(app), source = temp.path / "source", next = source / "New.app";
+    std::string    error;
+    double         seconds{ 0. }; // that prepare_update() took
+
+    Stopped()
+    {
+        fs::create_directories(file_list_in(app).parent_path());
+        write_file(app / HELPER_PLACE, "program");
+        REQUIRE(write_file_list(app, error));
+        fs::create_directories((next / HELPER_PLACE).parent_path());
+        fs::copy_file(path_from_utf8(ONSLICER_HELPER), next / HELPER_PLACE); // read only, not started
+    }
+    // Packs `next`. False when there is a plan all the same.
+    bool prepare(const std::function<bool()> &goes_on)
+    {
+        pack_app(source, "New.app", temp.path / "package.zip");
+        const std::string data = read_file(temp.path / "package.zip");
+        fs::remove_all(source);
+        fs::remove(temp.path / "package.zip");
+        server.answers["/a.zip"] = ok(data);
+        Release release = release_of(server, data);
+        release.build   = ONSLICER_TEST_HELPER_BUILD;
+        temp.begin      = std::chrono::steady_clock::now(); // the package took its time, and nothing ran
+        const bool planned = prepare_update({ server.base() + "/m", server.base() + "/", true }, release, app, [&](uint64_t, uint64_t) { return goes_on(); }, error).has_value();
+        seconds            = std::chrono::duration<double>(std::chrono::steady_clock::now() - temp.begin).count();
+        return !planned;
+    }
+};
+
 } // namespace
 
 TEST_CASE("A good download is kept", "[update][download]")
@@ -199,6 +244,78 @@ TEST_CASE("A bad download leaves nothing behind", "[update][download]")
     CHECK_FALSE(download(feed, release, temp.path / "a.zip", go_on, error));
     CHECK_FALSE(error.empty());
     CHECK(files_in(temp.path) == 0);
+}
+
+TEST_CASE("An update that is stopped while it is unpacked ends soon and leaves nothing", "[update][download][stop]")
+{
+    // The No comes with the first question after the tool was started, so the tool has hardly begun then. When this computer
+    // was so busy that the tool was done all the same, the round says nothing about the stop, and there is another one. After
+    // the tool was ended there is one more question, and the file is still there: it is not complete then, either.
+    const uint64_t size = 100'000'000; // nearly nothing in the package
+    bool           obeyed = false;
+    for (int round = 0; round < 3 && !obeyed; ++round) {
+        CAPTURE(round);
+        Stopped        update;
+        const fs::path into = update.state / "next" / "new", large = fs::path("New.app") / "resources" / "large.bin";
+        write_file(update.source / large, "");
+        fs::resize_file(update.source / large, size);
+        std::optional<std::chrono::steady_clock::time_point> stopped;
+        int                                                  looks = 0, complete = 0;
+        CHECK(update.prepare([&] {
+            std::error_code ec;
+            if (!fs::exists(into, ec)) return !stopped; // it is still loaded
+            ++looks;
+            if (fs::file_size(into / large, ec) == size) ++complete;
+            if (!stopped) stopped = std::chrono::steady_clock::now();
+            return false;
+        }));
+        obeyed = looks > 1 && complete == 0;
+        CAPTURE(looks, complete);
+        REQUIRE(stopped);
+        CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - *stopped).count() < 20.); // with the removal, also on a slow computer
+        INFO(update.error);
+        CHECK(update.error.empty());
+        CHECK_FALSE(fs::exists(update.state));
+    }
+    CHECK(obeyed); // it did not wait for the end
+}
+
+TEST_CASE("An update that is stopped while its program is tried ends soon and keeps the files", "[update][download][stop]")
+{
+    Stopped        update;
+    const fs::path marks = marks_in(update.temp.path), program = update.next / PROGRAM_PLACE;
+    fs::create_directories(marks);
+#ifdef __APPLE__
+    write_file(update.next / "Contents" / "Info.plist", "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>BambuStudio</string><key>CFBundleIdentifier</key><string>test.new</string></dict></plist>");
+    write_file(program, "#!/bin/sh\necho runs > '" + marks.string() + "'/$$\nexec /bin/sleep 40\n");
+    fs::permissions(program, fs::perms::owner_all);
+    // First what is in it: the linker signs programs only for Apple's own processors.
+    for (const fs::path &signed_now : { update.next / HELPER_PLACE, update.next }) {
+        ChildProcess sign;
+        REQUIRE(sign.start({ "/usr/bin/codesign", "--force", "-s", "-", signed_now.string() }, update.error));
+        REQUIRE(sign.wait(30.) == 0);
+    }
+#else
+    fs::copy_file(path_from_utf8(ONSLICER_TEST_APP), program);
+    write_file(update.next / "what.txt", "ran|" + path_to_utf8(marks) + "\nsleep|40\n");
+#endif
+    const auto runs = [&] { std::error_code ec; return !fs::is_empty(marks, ec) && !ec; };
+    update.temp.stays = true; // until it is known that the program ran and has ended
+    CHECK(update.prepare([&] { return !runs(); }));
+    INFO(update.error);
+    REQUIRE(runs());
+    // By its id, which is the name of its mark. On macOS it is a script, and the system names /bin/sleep as its program.
+    const long pid   = std::stol(fs::directory_iterator(marks)->path().filename().string());
+    const bool ended = comes_true([&] { return !process_is_running(pid); }, 5.) && processes_in(path_to_utf8(update.temp.path)).empty();
+    if (ended) update.temp.stays = false;
+    CHECK(files_in(marks) == 1);
+    CHECK(ended);
+    CHECK(update.seconds < 25.); // the program would run for 40
+    CHECK(update.error.empty());
+    // The system may still look at its file, so that stays until a minute after its end.
+    CHECK(fs::exists(update.state / "next" / "new" / "New.app" / PROGRAM_PLACE));
+    CHECK(read_file(update.state / "next" / "tried.txt").rfind("ended ", 0) == 0);
+    CHECK(was_just_tried(update.state));
 }
 
 TEST_CASE("A release feed does not follow http", "[update][download]")

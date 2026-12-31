@@ -53,6 +53,9 @@ struct CheckResult
 };
 // False stops the transfer.
 using Progress = std::function<bool(uint64_t done, uint64_t total)>;
+// Asked every 0.2 seconds while another program works. False ends that program: the user stopped the update, and `error`
+// stays empty.
+using GoesOn = std::function<bool()>;
 
 CheckResult read_manifest(const std::string &json, const Feed &feed, int current_build, const std::string &platform, const std::string &os);
 
@@ -86,13 +89,13 @@ bool claim_state_folder(const std::filesystem::path &installed);
 std::string other_owner(const std::filesystem::path &installed);
 
 // Unpacks the package into "new" in this folder and returns the app folder in it.
-std::optional<std::filesystem::path> unpack(const std::filesystem::path &package, const std::filesystem::path &state, std::string &error);
+std::optional<std::filesystem::path> unpack(const std::filesystem::path &package, const std::filesystem::path &state, std::string &error, const GoesOn &goes_on = {});
 
 // Runs the unpacked app with --help: it is complete and this system lets it start.
-bool starts(const std::filesystem::path &app, std::string &error);
+bool starts(const std::filesystem::path &app, std::string &error, const GoesOn &goes_on = {});
 // This system lets its helper start, too, and the helper says that it is this build. The new version needs it for its own next
 // update and for the way back.
-bool helper_starts(const std::filesystem::path &app, int build, std::string &error);
+bool helper_starts(const std::filesystem::path &app, int build, std::string &error, const GoesOn &goes_on = {});
 
 // The file of its helper names this build; nothing is started. An installed version cannot be repaired by a later release,
 // so a package with another build inside than the manifest says is refused.
@@ -122,7 +125,7 @@ bool use_update(SwapPlan &plan, std::string &error);
 
 // Marks the update as tried, then calls `app` and `helper`: the programs of the new version start. When both say yes, so does this.
 // Before each of them it asks whether the user wants to go on; a No leaves `error` empty.
-bool try_version(const std::filesystem::path &state, const std::function<bool()> &goes_on, const std::function<bool()> &app, const std::function<bool()> &helper, std::string &error);
+bool try_version(const std::filesystem::path &state, const GoesOn &goes_on, const std::function<bool()> &app, const std::function<bool()> &helper, std::string &error);
 // A program from the folder runs, or it is less than a minute since the last one of an update that was tried has ended: the
 // system may still look at its file. The clean-up of each session and the next update ask this before they remove it. When
 // nobody has seen the end, the minute begins with the first question.
