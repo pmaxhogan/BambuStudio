@@ -4008,6 +4008,30 @@ TEST_CASE("Of an update that was not done nobody is told that paint may be missi
     CHECK(std::count_if(r[0].warnings.begin(), r[0].warnings.end(), [](const std::string &w) { return w.find("Paint may be missing on ") == 0; }) == (why.empty() ? 1 : 0));
 }
 
+namespace {
+std::string about_paint(const CR::LinkResult &r)
+{
+    std::string out;
+    for (const std::string &w : r.warnings)
+        out += w.find("aint") == std::string::npos ? "" : w;
+    return out;
+}
+std::string may_be_missing(const std::string &names) { return "Paint may be missing on " + names + ", as the part seems to have moved in its CAD file. Please check it."; }
+} // namespace
+
+TEST_CASE("A part without a name is called a part where paint may be missing", "[recut][links][paint][moved]")
+{
+    Linked       p;
+    ModelObject *object = p.add("l_a", "a.stl", block());
+    paint_all(*object->volumes[0]);
+    object->name = "";
+    const auto r = p.run({ p.update("l_a", "a.stl", moved(block(), Vec3d(0., 0., 5.))) }, { WhenMoved::Stay, WhenUnsure::Apply });
+    REQUIRE(r[0].status == LinkStatus::Updated);
+    CHECK(about_paint(r[0]) == may_be_missing("a part"));
+    CHECK(CR::paint_may_be_missing({ "b", "" }) == may_be_missing("b, a part"));
+    CHECK(CR::paint_may_be_missing({}).empty());
+}
+
 TEST_CASE("Pieces of the linked part in a cut that cannot be repeated stop the update, or stay and are named, which was a refusal before", "[recut][links][names][not_this][contour]")
 {
     // The linked part is there twice. One is cut by a plane. The other one is in an object with a part that is another one,

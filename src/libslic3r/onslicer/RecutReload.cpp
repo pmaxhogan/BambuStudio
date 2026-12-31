@@ -828,7 +828,9 @@ Options overridden(Options options, const RefreshPlan &plan, Level highest)
 
 std::string paint_may_be_missing(const std::vector<std::string> &parts)
 {
-    return parts.empty() ? std::string() : "Paint may be missing on " + boost::algorithm::join(parts, ", ") + ", as the part seems to have moved in its CAD file. Please check it.";
+    std::vector<std::string> names = parts;
+    std::replace(names.begin(), names.end(), std::string(), std::string("a part"));
+    return names.empty() ? std::string() : "Paint may be missing on " + boost::algorithm::join(names, ", ") + ", as the part seems to have moved in its CAD file. Please check it.";
 }
 std::vector<std::string> painted_and_moved(const RefreshPlan &plan)
 {
