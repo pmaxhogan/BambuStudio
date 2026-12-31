@@ -38,7 +38,7 @@ struct SameFile
     SameFile()
     {
         memory = { [this](const std::string &key) { return settings.count(key) ? settings[key] : std::string(); }, [this](const std::string &key, const std::string &path) { settings[key] = path; } };
-        for (const char *name : { "cad", "other", "project" })
+        for (const char *name : { "cad", "other", "project", "beside" })
             fs::create_directories(dir / name);
         set_temporary_dir(dir.string());
         recipe.journal.id = "0a";
@@ -808,7 +808,7 @@ TEST_CASE("\"Reload from disk\" names the copy that stays, also when the other o
     CHECK(CR::report(plan, p.recipe, {}).find(" " + stays) != std::string::npos);
     CHECK(CR::report(plan, p.recipe, {}, false).find(stays) == std::string::npos); // there it is a warning
     const CR::Question again = ask(part(38., 22.)).first;
-    CHECK(again.ask == CR::Ask::Unchanged);
+    CHECK(again.ask == CR::Ask::Stays);
     CHECK(again.text.find(stays) == 0);
     // Each thing on a line of its own.
     ModelObject *look_alike = p.model.add_object(*p.model.objects.back());
@@ -816,10 +816,50 @@ TEST_CASE("\"Reload from disk\" names the copy that stays, also when the other o
     look_alike->name = look_alike->volumes.front()->name = "look-alike";
     const auto [both, left] = ask(part(38., 22.));
     INFO(both.text);
-    CHECK(both.ask == CR::Ask::Unchanged);
+    CHECK(both.ask == CR::Ask::Stays);
     REQUIRE(left.left.size() == 1);
     CHECK(both.text.find("\n" + stays) != std::string::npos);
     CHECK(both.text.find("look-alike") == 0);
+}
+
+TEST_CASE("\"Reload from disk\" of a copy that was never cut goes on beside one that stays", "[recut][reload][same_file][contour]")
+{
+    WithAnother p;
+    p.write("beside/a.stl", part(40.));
+    p.cut(p.two, false, SameFile::Record::Contour);
+    REQUIRE_FALSE(p.recorded);
+    ModelVolume *whole = p.one->volumes.front(), *piece = p.model.objects.back()->volumes.front();
+    const std::string file  = p.file("cad/a.stl");
+    const auto        counts = [&](const std::vector<const ModelVolume *> &selected) { return CR::has_whole_copy(p.recipe.journal, selected, file); };
+    CHECK(counts({ piece, whole }));
+    CHECK_FALSE(counts({ piece })); // the normal reload does not touch the other one
+    // Where the normal reload looks when the full path is gone: beside the file of the object.
+    whole->source.input_file = p.file("gone/a.stl");
+    CHECK_FALSE(counts({ whole }));
+    p.one->input_file = p.file("cad/project.3mf");
+    CHECK(counts({ whole }));
+    whole->source.input_file = p.file("beside/a.stl"); // another file of this name
+    CHECK_FALSE(counts({ whole }));
+
+    // Solid 0 is that of the linked part.
+    REQUIRE(CR::root_solid(p.recipe.journal, 0, 0) == 0);
+    const auto ask = [&](const indexed_triangle_set &mesh, bool whole_copy) { return CR::question(CR::plan_refresh(p.model, p.recipe, std::vector<CR::RefreshEntry> { { mesh, { 0 }, whole_copy } }), p.recipe, {}); };
+    CHECK(ask(part(38., 22.), false).ask == CR::Ask::Refuse);
+    const CR::Question stays = ask(part(38., 22.), true);
+    CHECK(stays.ask == CR::Ask::Stays);
+    CHECK(stays.text == "a.stl_A, a.stl_B: This copy stays as it is: it was cut by its contours, and such a cut cannot be repeated. To update it, delete its pieces, add the part again, and cut it again.");
+    CHECK(ask(part(40.), true).ask == CR::Ask::Unchanged);
+    CHECK(ask(part(40.), true).text.empty());
+
+    // With pieces of another file that did not change: the file of this copy did, and its whole copy gets the new shape.
+    p.write("other/b.stl", part(50.));
+    p.cut(p.add('C', "other/b.stl", part(50.)));
+    REQUIRE(p.recorded);
+    const int            other = CR::root_solid(p.recipe.journal, int(p.recipe.journal.ops.size()) - 1, 0);
+    const CR::RefreshPlan two  = CR::plan_refresh(p.model, p.recipe, std::vector<CR::RefreshEntry> { { part(38., 22.), { 0 }, true }, { part(50.), { other } } });
+    CHECK(two.has(CR::Reason::Unchanged));
+    CHECK(CR::question(two, p.recipe, {}).ask == CR::Ask::Stays);
+    CHECK(CR::question(two, p.recipe, {}).text == stays.text);
 }
 
 TEST_CASE("A copy that stays is named with all of its pieces", "[recut][reload][same_file][contour]")
