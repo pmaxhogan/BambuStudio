@@ -3930,6 +3930,75 @@ TEST_CASE("A look at the links leaves the project as it is", "[recut][links][rem
     CHECK(same_as_before);
 }
 
+TEST_CASE("A second look works nothing out again, also with many links without a part beside many other parts", "[recut][links][remember][count]")
+{
+    // Each link keeps a file with two bodies, so each part can be one of them: a question for each pair.
+    constexpr int Links = 110, Parts = 110;
+    const auto    folder = test_folder();
+    Model         model;
+    model.set_backup_path((folder / "project").string());
+    const boost::filesystem::path aux = model.get_auxiliary_file_temp_path();
+    boost::filesystem::create_directories(aux / CR::LinkSources);
+    const std::string file = (aux / CR::LinkSources / "l_0.stl").string();
+    REQUIRE(CR::write_solid(file, box({ 0., 0., 0. }, { 5., 5., 5. }) + box({ 20., 0., 0. }, { 26., 5., 5. })));
+    json data = { { "schema", CR::LinkSchema }, { "links", json::array() } };
+    for (int i = 0; i < Links; ++i) {
+        const std::string name = "l_" + std::to_string(i) + ".stl";
+        if (i > 0)
+            boost::filesystem::copy_file(file, aux / CR::LinkSources / name);
+        data["links"].push_back({ { "id", "l_" + std::to_string(i) }, { "mesh_file", "a" + std::to_string(i) + ".stl" }, { "applied", { { "src_entry", "Auxiliaries/Onshape/src/" + name } } } });
+    }
+    REQUIRE(CR::write_link_file(model, data.dump()));
+    for (int i = 0; i < Parts; ++i) {
+        ModelObject *object = model.add_object();
+        ModelVolume *volume = object->add_volume(TriangleMesh(its_make_cube(7. + 0.1 * i, 9., 9.)));
+        object->add_instance();
+        object->name = volume->name = "Part " + std::to_string(i);
+    }
+    const CR::Journal journal;
+    const Look        first(model, journal), second(model, journal);
+    std::printf("%d links, %d parts: %zu answers for the first look, %zu for the second\n", Links, Parts, first.work, second.work);
+    CHECK(first.state.without_part.size() == size_t(Links));
+    CHECK(first.work >= size_t(Links) * size_t(Parts));
+    CHECK(second.work == 0);
+    CHECK(second.state.without_part == first.state.without_part);
+    boost::system::error_code ec;
+    boost::filesystem::remove_all(folder, ec);
+}
+
+TEST_CASE("What was asked for last is remembered, and no more than twice as much as wanted", "[recut][links][remember]")
+{
+    constexpr int         Most = 5;
+    CR::Answers<int, int> known(Most);
+    int                   worked = 0;
+    const auto            ask    = [&](int key) {
+        const int out = known.get(key, [&] { return ++worked, key * 10; });
+        CHECK(out == key * 10);
+        CHECK(known.size() <= size_t(2 * Most));
+    };
+    // The same ones again and again, wherever the room was used up before.
+    for (int before = 0; before < 3 * Most; ++before) {
+        INFO(before << " others before");
+        for (int i = 0; i < before; ++i)
+            ask(1000 * (before + 1) + i);
+        for (int key = 1; key <= Most; ++key)
+            ask(key);
+        const int first = worked;
+        for (int look = 0; look < 5; ++look)
+            for (int key = 1; key <= Most; ++key)
+                ask(key);
+        CHECK(worked == first);
+    }
+    // One that is asked for in between stays, however many others come.
+    ask(7);
+    const int first = worked;
+    for (int i = 0; i < 100; ++i) {
+        ask(1000000 + i);
+        ask(7);
+    }
+    CHECK(worked == first + 100);
+}
+
 TEST_CASE("What is remembered of the links follows each change", "[recut][links][remember]")
 {
     SplitElsewhere     s(SplitElsewhere::How::Objects);
