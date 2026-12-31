@@ -4166,6 +4166,32 @@ TEST_CASE("A body of a split that slid a short way loses paint, and the user is 
     CHECK((v->get_matrix().translation() - was.translation()).norm() == Approx(by).margin(1e-4));
 }
 
+TEST_CASE("Where the mesh of an older version is gone, nobody can say that a painted piece did not move", "[recut][links][paint][moved][copies]")
+{
+    const bool gone = GENERATE(true, false), copied = GENERATE(true, false); // the piece is a copy that shows the first version of two
+    INFO("the mesh is gone " << gone << ", a copy " << copied);
+    const auto shape  = [](double y) { return box({ 5., 5., 0. }, { 45., y, 20. }); };
+    Linked     p;
+    const auto pieces = p.cut(p.add("l_a", "a.stl", shape(35.)));
+    REQUIRE(pieces.size() == 2);
+    pieces[0]->name = "piece";
+    paint_all(*pieces[0]->volumes[0]);
+    if (copied) {
+        Model before;
+        before.add_object(*pieces[0]);
+        REQUIRE(p.run({ p.update("l_a", "a.stl", shape(36.)) }, { WhenMoved::Stay, WhenUnsure::Apply })[0].status == LinkStatus::Updated);
+        pieces[0]->volumes[0]->supported_facets.reset();
+        p.project.model.add_object(*before.objects[0]);
+    }
+    const CR::Solid &solid = p.project.recipe.journal.solids[0];
+    REQUIRE(solid.versions.size() == (copied ? 2 : 1));
+    if (gone)
+        REQUIRE(p.project.recipe.solids.erase(solid.versions.front().id) == 1);
+    const CR::RefreshPlan plan = CR::plan_refresh(p.project.model, p.project.recipe, std::vector<CR::RefreshEntry> { { shape(36.), { 0 } } });
+    CHECK(plan.pieces.size() == (copied ? 1 : 2));
+    CHECK(CR::painted_and_moved(plan) == (gone ? std::vector<std::string> { "piece" } : std::vector<std::string>()));
+}
+
 TEST_CASE("Only some older versions are compared for the warning about paint, and for the others it comes without that", "[recut][links][paint][moved][copies][count]")
 {
     // Nothing moves here, so what is compared has no warning. Each copy is painted and shows a version of its own.

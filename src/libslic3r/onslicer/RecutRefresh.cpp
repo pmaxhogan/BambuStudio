@@ -582,11 +582,14 @@ void Planner::plan_pieces(const SolidPlan &solid)
     // project has the new version already. With the same rule as in plan_file().
     std::map<int, bool> moves;
     const auto          moved_since = [&](int version) {
-        if (solid.moved || (version == base && !solid.catch_up))
-            return solid.moved.has_value();
-        const SolidVersion &v           = record.versions[version];
-        const auto          [it, first] = moves.try_emplace(version, v.follow != solid.follow);
-        if (const indexed_triangle_set *was = first && !it->second ? mesh_of(v) : nullptr) {
+        const SolidVersion &        v   = record.versions[version];
+        const indexed_triangle_set *was = mesh_of(v);
+        if (solid.moved || !was)
+            return true; // without the mesh nobody can say that it did not
+        if (version == base && !solid.catch_up)
+            return false;
+        const auto [it, first] = moves.try_emplace(version, v.follow != solid.follow);
+        if (first && !it->second) {
             const double  triangles = double(was->indices.size() + solid.mesh.indices.size());
             MoveCertainty certain;
             if (plan.work.moves >= MaxMovesCompared || plan.work.moves_triangles + triangles > MaxMovesComparedTriangles)
