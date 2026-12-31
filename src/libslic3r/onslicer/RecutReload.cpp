@@ -826,6 +826,21 @@ Options overridden(Options options, const RefreshPlan &plan, Level highest)
     return options;
 }
 
+std::string paint_may_be_missing(const std::vector<std::string> &parts)
+{
+    return parts.empty() ? std::string() : "Paint may be missing on " + boost::algorithm::join(parts, ", ") + ", as the part seems to have moved in its CAD file. Please check it.";
+}
+std::vector<std::string> painted_and_moved(const RefreshPlan &plan)
+{
+    std::vector<std::string> out;
+    for (const PiecePlan &p : plan.pieces) {
+        const std::string &name = p.part_name.empty() ? p.object_name : p.part_name;
+        if (p.painted && std::any_of(plan.solids.begin(), plan.solids.end(), [&p](const SolidPlan &s) { return s.solid == p.solid && s.moved; }) && std::find(out.begin(), out.end(), name) == out.end())
+            out.push_back(name);
+    }
+    return out;
+}
+
 std::vector<std::string> left_lines(const RefreshPlan &plan, const Recipe &recipe)
 {
     std::vector<std::string> out;
@@ -866,9 +881,12 @@ std::string report(const RefreshPlan &plan, const Recipe &recipe, const UsedFile
         if (f.reason == Reason::StockCutBroken && std::none_of(plan.findings.begin(), plan.findings.end(), [&f](const Finding &g) { return g.reason == Reason::PieceNotClosed && g.op == f.op && g.output == f.output; }))
             repaired += (repaired.empty() ? " Repaired, as the cut had left it damaged: " : ", ") + (f.part_name.empty() ? f.object_name : f.part_name);
     out += repaired.empty() ? "" : repaired + ".";
-    if (left)
+    if (left) {
         for (const std::string &line : left_lines(plan, recipe))
             out += " " + line;
+        if (const std::string paint = paint_may_be_missing(painted_and_moved(plan)); !paint.empty())
+            out += " " + paint;
+    }
     // At the end, so that nothing follows a path.
     std::string paths;
     for (const auto &[name, file] : used)

@@ -3840,6 +3840,79 @@ TEST_CASE("A linked part of which a piece has paint of too many levels is not up
     CHECK(v->mesh_ptr() != meshes[1]);
 }
 
+namespace {
+double area_of(const indexed_triangle_set &its)
+{
+    double out = 0.;
+    for (const stl_triangle_vertex_indices &t : its.indices)
+        out += 0.5 * (its.vertices[t[1]] - its.vertices[t[0]]).cross(its.vertices[t[2]] - its.vertices[t[0]]).cast<double>().norm();
+    return out;
+}
+void paint_all(ModelVolume &v)
+{
+    for (size_t f = 0; f < v.mesh().its.indices.size(); ++f)
+        v.supported_facets.set_triangle_from_string(int(f), "4");
+}
+} // namespace
+
+TEST_CASE("After a move in the file the user is told that paint may be missing, and where it is lost", "[recut][links][paint][moved]")
+{
+    enum class Kind { Whole, Cut, Split };
+    const Kind      kind   = GENERATE(Kind::Whole, Kind::Cut, Kind::Split);
+    const bool      edited = GENERATE(false, true);
+    const WhenMoved answer = GENERATE(WhenMoved::Stay, WhenMoved::Follow);
+    INFO("kind " << int(kind) << ", edited " << edited << ", stays " << (answer == WhenMoved::Stay));
+    struct Result { double painted; std::string warnings, names; size_t told; };
+    const auto run = [&](const Vec3d &by, bool paint) {
+        const auto   shape = [&](double y) { return box({ 5., 5., 0. }, { 45., y, 20. }) + (kind == Kind::Split ? box({ 100., 0., 0. }, { 120., 40., 20. }) : box({ 5., 5., 20. }, { 15., 15., 30. })); };
+        Linked       p;
+        ModelObject *object = p.add("l_a", "a.stl", shape(35.));
+        if (kind == Kind::Cut)
+            p.cut(object);
+        if (kind == Kind::Split)
+            p.project.split(object);
+        Result out { 0., {}, {}, 0 };
+        for (const ModelObject *o : p.project.model.objects)
+            for (ModelVolume *v : o->volumes) {
+                if (paint)
+                    paint_all(*v);
+                out.names += (out.names.empty() ? "" : ", ") + (o->volumes.size() == 1 ? o->name : v->name);
+            }
+        const auto r = p.run({ p.update("l_a", "a.stl", moved(shape(edited ? 36. : 35.), by)) }, { answer, WhenUnsure::Apply });
+        INFO(r[0].message);
+        CHECK(r[0].status == (edited || by != Vec3d::Zero() ? LinkStatus::Updated : LinkStatus::Unchanged));
+        double all = 0.;
+        for (const ModelObject *o : p.project.model.objects)
+            for (const ModelVolume *v : o->volumes) {
+                out.painted += area_of(v->supported_facets.get_facets(*v, EnforcerBlockerType::ENFORCER));
+                all += area_of(v->mesh().its);
+            }
+        out.painted /= all;
+        for (const std::string &w : r[0].warnings) {
+            out.warnings += w + " | ";
+            out.told += w.find("aint") != std::string::npos;
+        }
+        return out;
+    };
+    const Result still = run(Vec3d::Zero(), true);
+    CHECK(still.painted > (edited ? 0.85 : 0.9999)); // a new surface has none
+    CHECK(still.told == 0);
+    const Vec3d by = GENERATE(Vec3d(0., 0., 5.), Vec3d(0., 30., 0.));
+    INFO("by " << by.transpose());
+    CHECK(run(by, false).told == 0);
+    const Result after = run(by, true);
+    INFO(after.warnings);
+    CHECK(after.told == 1);
+    CHECK(after.warnings.find("Paint may be missing on " + after.names + ", as the part seems to have moved in its CAD file. Please check it.") != std::string::npos);
+    // The paint is looked for where the old surface was on the plate, for a cut part where it was to the cut.
+    const bool lost = (kind == Kind::Whole && answer == WhenMoved::Follow) || (kind == Kind::Cut && answer == WhenMoved::Stay);
+    std::printf("kind %d, edited %d, %s, by %g %g: %.0f%% painted, without a move %.0f%%\n", int(kind), int(edited), answer == WhenMoved::Stay ? "stays" : "goes along", by.y(), by.z(), 100. * after.painted, 100. * still.painted);
+    if (lost)
+        CHECK(after.painted < 0.6);
+    else
+        CHECK(after.painted == Approx(still.painted).margin(0.005)); // where paint ends a triangle is split down to a part of a millimeter
+}
+
 TEST_CASE("Pieces of the linked part in a cut that cannot be repeated stop the update, or stay and are named, which was a refusal before", "[recut][links][names][not_this][contour]")
 {
     // The linked part is there twice. One is cut by a plane. The other one is in an object with a part that is another one,

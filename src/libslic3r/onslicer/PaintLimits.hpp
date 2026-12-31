@@ -51,6 +51,11 @@ inline bool is_paint_within_limits(const ModelVolume &volume)
     return true;
 }
 
+inline bool is_painted(const ModelVolume &volume)
+{
+    return !volume.supported_facets.empty() || !volume.seam_facets.empty() || !volume.mmu_segmentation_facets.empty() || !volume.fuzzy_skin_facets.empty();
+}
+
 }} // namespace Slic3r::Recut
 
 #endif

@@ -207,9 +207,14 @@ Options     overridden(Options options, const RefreshPlan &plan, Level highest =
 // The findings of one level, each line once.
 std::vector<std::string> lines_of(const RefreshPlan &plan, const Recipe &recipe, Level level);
 // "Reloaded bracket.stl: 2 pieces updated."
+// Paint is carried over by position. When a part moved in its file, surface can be too far from where it had its paint, whatever
+// the user answers about the move. Nobody measures that, so this only says that it may be. Empty without names.
+std::string paint_may_be_missing(const std::vector<std::string> &parts);
+// The painted pieces of the plan to which this applies, each name once.
+std::vector<std::string> painted_and_moved(const RefreshPlan &plan);
 // What stays as it is, although it looks like a piece: one line for each part.
 std::vector<std::string> left_lines(const RefreshPlan &plan, const Recipe &recipe);
-// With the lines of left_lines() when `left` is set.
+// With the lines of left_lines() and that of paint_may_be_missing() when `left` is set.
 std::string report(const RefreshPlan &plan, const Recipe &recipe, const UsedFiles &files = {}, bool left = true);
 
 }} // namespace Slic3r::Recut

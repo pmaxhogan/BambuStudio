@@ -1643,6 +1643,27 @@ TEST_CASE("Paint on a piece follows the policy", "[onslicer][cuts]")
         CHECK(solid_of(is, o).supported_facets.empty() == !keep);
 }
 
+TEST_CASE("Of paint on a part that moved in its file the tool says what it says of all paint", "[onslicer][cuts][paint]")
+{
+    const Folder folder;
+    Cut2         how;
+    how.paint                 = true;
+    const bool        stays   = GENERATE(true, false);
+    const std::string project = make_cut_project(folder, "p.3mf", RT::bracket(), how);
+    UpdateOptions     options = replace(folder.stl(File, RT::moved(changed_part(), Vec3d(0., 0., 5.))));
+    options.policy.apply("paint", "keep");
+    options.policy.apply("unsure", "apply");
+    options.policy.apply("moved", stays ? "stay" : "follow");
+    const Json result = update(project, options);
+    INFO(result.dump(1));
+    CHECK(result["status"] == "written");
+    std::vector<std::string> codes;
+    for (const Json &f : result["findings"])
+        codes.push_back(f["code"]);
+    CHECK(codes == (stays ? std::vector<std::string>{ "cut-part-moved", "cut-section-changed", "cut-section-changed", "cut-connector-sticks-out", "paint-moved", "paint-moved" } : std::vector<std::string>{ "cut-part-moved", "paint-moved", "paint-moved" }));
+    CHECK(result.dump().find("may be missing") == std::string::npos); // the app says that
+}
+
 TEST_CASE("Paint on a piece that is split deeper than 64 levels is refused", "[onslicer][cuts][cli]")
 {
     const Folder folder;

@@ -697,6 +697,7 @@ void Planner::plan_pieces(const SolidPlan &solid)
         p.object_name = for_plan(model.objects[l.object]->name);
         p.part_name   = part_name(*l.v);
         p.generation  = l.match.generation;
+        p.painted     = is_painted(*l.v);
         p.current     = fingerprint(l.v->mesh().its);
         // Parts of one object move with their bodies. An object of its own stays where the user put it.
         p.stay        = p.body_moved != Vec3d::Zero() && std::none_of(live.begin(), live.end(), [&](const Live &o) {

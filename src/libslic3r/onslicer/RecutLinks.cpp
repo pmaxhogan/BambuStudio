@@ -2092,6 +2092,7 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
 
     std::string text;
     double      moved = 0.;
+    std::vector<std::string> painted; // and moved in the file
     // Parts in one piece.
     for (const LinkedVolume &at : found.volumes) {
         const ModelObject &object = *model.objects[at.object];
@@ -2127,6 +2128,8 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
         const SourceChange change = compare_source(translated(v.mesh().its, swap.c_old), plan.mesh, options);
         if (change.moved) {
             moved = change.moved->norm();
+            if (const std::string name = name_of(v); is_painted(v) && std::find(painted.begin(), painted.end(), name) == painted.end())
+                painted.push_back(name);
             if (answers.moved == WhenMoved::Ask)
                 doubt.moved = true;
             else if (answers.moved == WhenMoved::Stay)
@@ -2272,6 +2275,12 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
         r.warnings.push_back(left_untold(mesh_file, not_told));
     if (plan.swaps.empty() && !plan.has_refresh)
         return end(LinkStatus::Unchanged, "The part is up to date.");
+    if (plan.has_refresh)
+        for (const std::string &name : painted_and_moved(plan.refresh))
+            if (std::find(painted.begin(), painted.end(), name) == painted.end())
+                painted.push_back(name);
+    if (!painted.empty())
+        r.warnings.push_back(paint_may_be_missing(painted));
     if (plan.has_refresh)
         text = report(plan.refresh, recipe, {}, false);
     else

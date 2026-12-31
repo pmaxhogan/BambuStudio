@@ -1075,6 +1075,22 @@ TEST_CASE("What the user is asked", "[reload]")
         v.seam_facets.reset();
         CHECK(app.plan("part.stl", path, stay).can_apply());
     }
+    SECTION("a painted piece of a part that moved: the notice says that paint may be missing")
+    {
+        const std::string name = app.model.objects[1]->name, line = "Paint may be missing on " + name + ", as the part seems to have moved in its CAD file. Please check it.";
+        CR::Options       how;
+        how.moved_part = GENERATE(CR::MovedPart::KeepPlane, CR::MovedPart::FollowPart);
+        const auto told = [&](double by) {
+            dir.write("part.stl", moved(block(43.), Vec3d(0., 0., by)));
+            const CR::RefreshPlan plan = app.plan("part.stl", path, how);
+            CHECK(CR::report(plan, app.recipe, {}, false).find("aint") == std::string::npos); // a link has a warning for it
+            return CR::report(plan, app.recipe);
+        };
+        CHECK(told(5.).find("aint") == std::string::npos);
+        app.model.objects[1]->volumes[0]->seam_facets.set_triangle_from_string(0, "4");
+        CHECK(told(5.).find(line) != std::string::npos);
+        CHECK(told(0.).find("aint") == std::string::npos);
+    }
     SECTION("another file")
     {
         CHECK(CR::question(CR::plan_refresh(app.model, app.recipe, { { "other.stl", block(1.) } }), app.recipe).ask == Ask::Nothing);
