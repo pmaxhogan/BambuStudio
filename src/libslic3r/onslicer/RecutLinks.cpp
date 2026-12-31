@@ -163,9 +163,28 @@ static const json *entry_of(const json &data, const std::string &link)
 }
 static bool has_guid(const json &list, const std::string &guid)
 {
-    return !guid.empty() && std::any_of(list.begin(), list.end(), [&guid](const json &g) { return g.is_string() && iequals(g.get<std::string>(), guid); });
+    return !guid.empty() && std::any_of(list.begin(), list.end(), [&guid](const json &g) { return count_guid_read(), g.is_string() && iequals(g.get<std::string>(), guid); });
 }
-static bool is_not_this(const json &entry, const std::string &guid) { return has_guid(child(child(entry, "bind"), "not_this"), guid); }
+// The same for many questions about one list, which can have any length.
+class GuidsOf
+{
+public:
+    explicit GuidsOf(const json &list)
+    {
+        for (const json &guid : list)
+            if (count_guid_read(); guid.is_string())
+                add(guid.get<std::string>());
+    }
+    bool has(const std::string &guid) const { return !guid.empty() && m_guids.count(boost::algorithm::to_upper_copy(guid)) > 0; }
+    // False when it is empty or there already.
+    bool add(const std::string &guid) { return !guid.empty() && m_guids.insert(boost::algorithm::to_upper_copy(guid)).second; }
+    void clear() { m_guids.clear(); }
+
+private:
+    std::set<std::string> m_guids; // in capitals
+};
+static const json &not_this_of(const json &entry) { return child(child(entry, "bind"), "not_this"); }
+static bool is_not_this(const json &entry, const std::string &guid) { return has_guid(not_this_of(entry), guid); }
 
 static bool drop_not_this(json &entry, const std::string &guid)
 {
@@ -197,9 +216,18 @@ static void keep_binding(json &entry, const json &before)
         for (const auto &[key, value] : old.items())
             if (json &bind = object_at(entry, "bind"); !bind.contains(key))
                 bind[key] = value;
-    for (const json &guid : child(child(before, "bind"), "not_this"))
-        if (guid.is_string())
-            add_not_this(entry, guid.get<std::string>());
+    // As add_not_this() for each of them.
+    GuidsOf known(not_this_of(entry));
+    for (const json &guid : not_this_of(before))
+        if (count_guid_read(); guid.is_string() && known.add(guid.get<std::string>())) {
+            json &list = object_at(entry, "bind")["not_this"];
+            if (!list.is_array()) {
+                list = json::array();
+                known.clear();
+                known.add(guid.get<std::string>());
+            }
+            list.push_back(guid);
+        }
 }
 
 // As ModelObject::sort_volumes(true) puts them. The program can do that after it replaced a part, and a new volume has the
@@ -699,7 +727,8 @@ static bool is_same_mesh(const ModelVolume &v, const indexed_triangle_set &mesh)
 }
 
 // What the entry of a link says for name_links(). `before`: what it was; its solids can have got the id of the link since.
-static void name_link(Journal &journal, const json &before, const json &entry, const std::string &auxiliaries)
+// `same_id`: the entry before this one with its id, of which only the No goes.
+static void name_link(Journal &journal, const json &before, const json &entry, const std::string &auxiliaries, const json *same_id = nullptr)
 {
     const std::string id = text_at(entry, "id"), file = text_at(entry, "mesh_file");
     if (id.empty())
@@ -707,28 +736,27 @@ static void name_link(Journal &journal, const json &before, const json &entry, c
     if (!file.empty() && std::any_of(journal.solids.begin(), journal.solids.end(), [&id](const Solid &s) { return s.file == id; }))
         journal.link_files[id] = file;
     journal.links[id] = { file, kept_path(entry, auxiliaries) };
-    const auto guids  = [](const json &of) {
+    const auto guids  = [](const json &of, const char *list) {
         std::set<std::string> out;
-        for (const json &guid : child(child(of, "bind"), "guids"))
-            if (guid.is_string() && !guid.get<std::string>().empty())
+        for (const json &guid : child(child(of, "bind"), list))
+            if (count_guid_read(); guid.is_string() && !guid.get<std::string>().empty())
                 out.insert(boost::algorithm::to_lower_copy(guid.get<std::string>()));
         return out;
     };
-    for (const std::string &guid : guids(before))
-        if (const auto it = journal.bound.find(guid); it != journal.bound.end()) {
-            it->second.erase(id);
-            if (it->second.empty())
-                journal.bound.erase(it);
-        }
-    for (const std::string &guid : guids(entry))
+    const auto drop = [&id](std::map<std::string, std::set<std::string>> &from, const std::set<std::string> &list) {
+        for (const std::string &guid : list)
+            if (const auto it = from.find(guid); it != from.end()) {
+                it->second.erase(id);
+                if (it->second.empty())
+                    from.erase(it);
+            }
+    };
+    drop(journal.bound, guids(before, "guids"));
+    for (const std::string &guid : guids(entry, "guids"))
         journal.bound[guid].insert(id);
-    for (auto it = journal.not_this.begin(); it != journal.not_this.end();) {
-        it->second.erase(id);
-        it = it->second.empty() ? journal.not_this.erase(it) : std::next(it);
-    }
-    for (const json &guid : child(child(entry, "bind"), "not_this"))
-        if (guid.is_string() && !guid.get<std::string>().empty())
-            journal.not_this[boost::algorithm::to_lower_copy(guid.get<std::string>())].insert(id);
+    drop(journal.not_this, guids(same_id ? *same_id : before, "not_this"));
+    for (const std::string &guid : guids(entry, "not_this"))
+        journal.not_this[guid].insert(id);
 }
 static void name_links(Journal &journal, const json *data, const std::string &auxiliaries)
 {
@@ -736,9 +764,13 @@ static void name_links(Journal &journal, const json *data, const std::string &au
     journal.links.clear();
     journal.bound.clear();
     journal.not_this.clear();
+    std::map<std::string, const json *> last; // by the id: a file can have an id twice
     if (data)
-        for (const json &entry : child(*data, "links"))
-            name_link(journal, {}, entry, auxiliaries);
+        for (const json &entry : child(*data, "links")) {
+            const json *&same_id = last[text_at(entry, "id")];
+            name_link(journal, {}, entry, auxiliaries, same_id);
+            same_id = &entry;
+        }
 }
 void name_links(Journal &journal, const std::string &link_data, const std::string &auxiliaries)
 {
@@ -784,6 +816,7 @@ static Found find_entry(const Model &model, const Journal &journal, const PartsB
     Found             out;
     struct Candidate { LinkedVolume at; std::string guid, source; bool bound, named; int solid; bool kept { false }, twin { false }, body { false }; }; // `kept`: a piece of the mesh that the link keeps
     std::vector<Candidate> all;
+    const GuidsOf             not_this(not_this_of(entry));
     const std::vector<size_t> bound_parts = parts.bound_to(entry);
     std::vector<size_t>       places      = parts.with_name(mesh_file);
     for (const std::vector<size_t> &more : { bound_parts, parts.from_source(id), parts.owned_by(id) })
@@ -792,7 +825,7 @@ static Found find_entry(const Model &model, const Journal &journal, const PartsB
         count_look();
         const PartsBy::Part &part = parts[place];
         // Whatever its name or its shape says.
-        if (is_not_this(entry, part.v->part_guid()) && (!part.at.piece || is_not_from(journal, part.v->part_guid(), part.solid) || is_named_for(journal, part.solid, id, mesh_file)))
+        if (not_this.has(part.v->part_guid()) && (!part.at.piece || is_not_from(journal, part.v->part_guid(), part.solid) || is_named_for(journal, part.solid, id, mesh_file)))
             continue;
         Candidate            c { part.at, part.v->part_guid(), part.source, false, false, part.solid };
         // Also a piece that was edited since: it is no part in one piece.
@@ -1364,6 +1397,7 @@ static std::vector<ModelVolume *> split_off(const PartsBy &parts, const LinksBy 
 {
     const std::string          mesh_file = text_at(entry, "mesh_file"), id = text_at(entry, "id");
     const std::vector<size_t>  places    = is_body ? parts.all() : parts.with_name(mesh_file); // a body can have any name
+    const GuidsOf              not_this(not_this_of(entry));
     std::vector<ModelVolume *> out;
     for (auto it = places.begin(); it != places.end();) {
         const size_t               at     = parts[*it].at.object;
@@ -1375,7 +1409,7 @@ static std::vector<ModelVolume *> split_off(const PartsBy &parts, const LinksBy 
             ModelVolume *v = parts[*it].v;
             if (parts[*it].at.piece || parts[*it].changed)
                 continue;
-            if (is_not_this(entry, v->part_guid()) || links.has_other_with_guid(id, v->part_guid()) || links.has_other_for_name(id, *v))
+            if (not_this.has(v->part_guid()) || links.has_other_with_guid(id, v->part_guid()) || links.has_other_for_name(id, *v))
                 continue;
             // Before 1.10 the program gave the number only to the object.
             const bool split = is_split_name(v->name, mesh_file, true) || (iequals(v->name, mesh_file) && (is_split_name(object->name, mesh_file, true) || (is_body && is_body(*v))));
@@ -2586,6 +2620,10 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
     name_links(recipe.journal, data ? &*data : nullptr, auxiliaries);
     size_t                  size = data ? shortest(*data).size() : 0; // with the updates so far
     bool                    noted = false;
+    std::map<std::string, const json *> last; // the last entry of each id: name_links() goes by it, and the first one is updated
+    if (data)
+        for (const json &entry : child(*data, "links"))
+            last[text_at(entry, "id")] = &entry;
     std::optional<LinksBy>  links; // the parts change from one update to the next, the links only where one is noted
     // Those that change parts first: noting an update writes its mesh file, and the first `starts` has to see the project as
     // it was.
@@ -2700,7 +2738,8 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
                         r.warnings.push_back(r.status == LinkStatus::Updated ? "This update was not noted in the project. With it, the app could no longer read the link data of this project." :
                                                                                "The part already has the shape of the new version, but that version was not noted in the project. With it, the app could no longer read the link data of this project.");
                     }
-                    name_link(recipe.journal, before, entry, auxiliaries);
+                    const json *same_id = last[plan.update.link];
+                    name_link(recipe.journal, before, entry, auxiliaries, same_id == &entry ? nullptr : same_id);
                     break;
                 }
     }

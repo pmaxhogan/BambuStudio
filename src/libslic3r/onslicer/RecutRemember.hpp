@@ -48,6 +48,9 @@ size_t links_read();
 // How many links were looked through for the guids and files that they know. For tests.
 void   count_link_known();
 size_t links_known();
+// How often a guid in a list of the link data, or one that a journal has from there, was looked at. For tests.
+void   count_guid_read();
+size_t guids_read();
 // How many bytes of link data were written as text, also where only the length was wanted. When json_file_text() writes a
 // second, shorter text, only that one counts. For tests.
 void   count_link_text(size_t bytes);

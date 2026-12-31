@@ -48,6 +48,10 @@ static std::atomic<size_t> s_links_known { 0 };
 void   count_link_known() { ++s_links_known; }
 size_t links_known() { return s_links_known; }
 
+static std::atomic<size_t> s_guids_read { 0 };
+void   count_guid_read() { ++s_guids_read; }
+size_t guids_read() { return s_guids_read; }
+
 static std::atomic<size_t> s_link_text { 0 };
 void   count_link_text(size_t bytes) { s_link_text += bytes; }
 size_t link_text_written() { return s_link_text; }

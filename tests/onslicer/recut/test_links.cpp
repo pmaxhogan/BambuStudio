@@ -3966,6 +3966,94 @@ TEST_CASE("A second look works nothing out again, also with many links without a
     boost::filesystem::remove_all(folder, ec);
 }
 
+TEST_CASE("A long list of parts that are not of a link is read a few times, and not once for each guid, part or link", "[recut][links][not_this][count]")
+{
+    constexpr int Guids = 3000, Links = 100, Parts = 100;
+    Linked        p;
+    Model &       model = p.project.model;
+    ModelObject * object = p.add("l_a", "a.stl", block());
+    json          data   = json::parse(p.links), &list = data["links"][0]["bind"]["not_this"] = json::array();
+    for (int i = 0; i < Guids; ++i)
+        list.push_back("No-" + std::to_string(i));
+    list.push_back("NO-7"); // as it was
+    list.push_back(5);
+    const auto now = [&] { return json::parse(p.links)["links"][0]["bind"]["not_this"]; };
+    p.links        = data.dump();
+    const auto read = [&](const char *what, const auto &work) {
+        const size_t before = CR::guids_read();
+        work();
+        const size_t times = CR::guids_read() - before;
+        std::printf("%s: %zu guids read, the list has %zu, limit 10 times\n", what, times, list.size());
+        INFO(what);
+        CHECK(times > 0);
+        CHECK(times <= 10 * list.size());
+    };
+    SECTION("an entry takes the place of another one")
+    {
+        std::string error;
+        json        fresh = entry("l_a", "a.stl", "m2");
+        SECTION("that has no list") {}
+        SECTION("that has a list, too") { fresh["bind"]["not_this"] = { "no-1", "new" }; }
+        const bool own = fresh.contains("bind") && fresh["bind"].contains("not_this");
+        read("a new entry", [&] { REQUIRE(CR::set_link(model, p.project.recipe.journal, p.links, fresh.dump(), { 0 }, "p_1", error)); });
+        json want = list;
+        if (own) {
+            want = json::array({ "no-1", "new" });
+            for (int i = 0; i < Guids; ++i)
+                if (i != 1)
+                    want.push_back("No-" + std::to_string(i));
+        }
+        const bool as_wanted = now() == want; // too long to print
+        CHECK(as_wanted);
+    }
+    SECTION("an update")
+    {
+        std::vector<CR::LinkResult> r;
+        read("an update", [&] { r = p.run({ p.update("l_a", "a.stl", block(44.)) }); });
+        CHECK(r[0].status == LinkStatus::Updated);
+        const bool as_it_was = now() == list;
+        CHECK(as_it_was);
+    }
+    SECTION("a look at many parts of the name, and many links")
+    {
+        for (int i = 1; i < Parts; ++i) {
+            ModelObject *copy = model.add_object(*object);
+            copy->volumes[0]->set_part_guid(i % 2 ? "no-" + std::to_string(i) : "other-" + std::to_string(i));
+        }
+        for (int i = 1; i < Links; ++i)
+            data["links"].push_back({ { "id", "l_" + std::to_string(i) }, { "mesh_file", "b" + std::to_string(i) + ".stl" } });
+        p.links = data.dump();
+        std::vector<CR::LinkedVolume> found;
+        read("a look", [&] { found = CR::find_all_links(model, p.project.recipe.journal, p.links); });
+        CHECK(found.size() == size_t(1 + (Parts - 1) / 2)); // the copies have the same shape
+    }
+}
+
+TEST_CASE("Of two links with one id the last one says what is not of it", "[recut][links][not_this]")
+{
+    const auto link = [](const char *id, const json &no, const json &yes) { return json { { "id", id }, { "mesh_file", "a.stl" }, { "bind", { { "not_this", no }, { "guids", yes } } } }; };
+    json       data = { { "schema", CR::LinkSchema }, { "links", { link("x", { "A", "b" }, { "g1" }), link("y", { "a", "" }, { "g1" }), link("x", { "c", "B", 5 }, { "g2" }), link("x", { "B" }, { "g3" }) } } };
+    CR::Journal journal;
+    using Lists = std::map<std::string, std::set<std::string>>;
+    for (int again = 0; again < 2; ++again) {
+        CR::name_links(journal, data.dump());
+        CHECK((journal.not_this == Lists { { "a", { "y" } }, { "b", { "x" } } }));
+        CHECK((journal.bound == Lists { { "g1", { "x", "y" } }, { "g2", { "x" } }, { "g3", { "x" } } }));
+    }
+    // An update writes the first of them, and then that one says it.
+    Linked p;
+    p.add("l_a", "a.stl", block());
+    json   twice = json::parse(p.links);
+    twice["links"].push_back(twice["links"][0]);
+    twice["links"][0]["bind"]["not_this"] = { "first", "both" };
+    twice["links"][1]["bind"]["not_this"] = { "both", "second" };
+    p.links = twice.dump();
+    CR::name_links(p.project.recipe.journal, p.links);
+    CHECK((p.project.recipe.journal.not_this == Lists { { "both", { "l_a" } }, { "second", { "l_a" } } }));
+    REQUIRE(p.run({ p.update("l_a", "a.stl", block(44.)) })[0].status == LinkStatus::Updated);
+    CHECK((p.project.recipe.journal.not_this == Lists { { "both", { "l_a" } }, { "first", { "l_a" } } }));
+}
+
 TEST_CASE("What was asked for last is remembered, and no more than twice as much as wanted", "[recut][links][remember]")
 {
     constexpr int         Most = 5;

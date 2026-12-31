@@ -4,6 +4,7 @@
 #include <boost/nowide/fstream.hpp>
 
 #include <algorithm>
+#include <cstdio>
 #include <functional>
 #include <iterator>
 #include <string>
@@ -127,6 +128,46 @@ TEST_CASE("A new link takes over what is known about parts that are not its own"
     CHECK(links[0]["id"] == "l_2");
     CHECK(links[1] == json::parse(used));
     stream.close();
+    fs::remove_all(folder);
+}
+
+TEST_CASE("A new link takes over long lists without comparing each with each", "[linkfile][count]")
+{
+    // Three links go for the one entry.
+    static constexpr int Guids = 2000; // Visual C++ wants a capture for one that is not static
+    const fs::path folder = fs::temp_directory_path() / fs::unique_path("onslicer-link-%%%%%%%%");
+    const fs::path file   = link_file(folder);
+    fs::create_directories(file.parent_path());
+    using nlohmann::json;
+    const auto list = [](const std::string &name) {
+        json out = json::array({ 5, { { "guid", name } } });
+        for (int i = 0; i < Guids; ++i)
+            out.push_back(name + std::to_string(i));
+        return out;
+    };
+    json data = { { "schema", "onslicer.link/1" }, { "links", json::array() } };
+    data["links"].push_back({ { "id", "l_1" }, { "request_key", "k1" }, { "bind", { { "not_this", list("G-") } } } });
+    data["links"].push_back({ { "id", "l_2" }, { "request_key", "k1" }, { "bind", { { "not_this", list("g-") } } } });
+    data["links"].push_back({ { "id", "l_3" }, { "request_key", "k1" }, { "bind", { { "not_this", list("h-") } } } });
+    boost::nowide::ofstream(file.string(), std::ios::binary) << data.dump();
+    std::vector<std::string> entries { R"({"id":"n_1","request_key":"k1","bind":{"not_this":["g-7","own"]}})" };
+    const size_t             before = noes_read();
+    CHECK(drop_replaced_links(file, entries, [](const std::string &) { return false; }) == Dropped::Done);
+    const size_t             read = noes_read() - before;
+    std::printf("three lists of %d: %zu looked at, limit 5 times all\n", Guids, read);
+    CHECK(read > 0);
+    CHECK(read <= size_t(5 * 3 * Guids));
+
+    json want = json::array({ "g-7", "own" });
+    for (const json &one : list("G-"))
+        if (one != "G-7")
+            want.push_back(one);
+    want.push_back({ { "guid", "g-" } });
+    for (const json &one : list("h-"))
+        if (one != 5)
+            want.push_back(one);
+    const bool as_wanted = json::parse(entries[0])["bind"]["not_this"] == want; // too long to print
+    CHECK(as_wanted);
     fs::remove_all(folder);
 }
 
