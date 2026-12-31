@@ -136,9 +136,10 @@ public:
     size_t                         users(const MeshKey &mesh) const; // number of parts that use the mesh
 
     Mesh        mesh(const MeshKey &key) const; // reads it from the archive, each time
-    size_t      mesh_reads() const { return m_mesh_reads; } // for tests
+    size_t      mesh_reads() const { return m_mesh_reads; }   // for tests
+    size_t      entry_reads() const { return m_entry_reads; } // the same: how often an entry with meshes was unpacked and taken apart
     // Text of the entry, and the place of the object with this mesh in it.
-    std::string mesh_entry_text(const MeshKey &key, Span &object, Span &mesh) const;
+    std::shared_ptr<const std::string> mesh_entry_text(const MeshKey &key, Span &object, Span &mesh) const;
     // A mesh file that the project keeps. These have the limits of models for their length, see Verify.hpp.
     std::string read_kept(const std::string &entry) const;
     // The same as a mesh. It is loaded once, as many parts and links can have the same one, and stays as long as the project. One that
@@ -149,6 +150,14 @@ public:
     size_t            kept_loads() const { return m_kept_loads; } // for tests
 
 private:
+    // An entry with meshes, and the places of its objects by id: all of an object, and its mesh.
+    struct MeshEntry
+    {
+        std::string                          name;
+        std::shared_ptr<const std::string>   text;
+        std::map<int, std::pair<Span, Span>> objects;
+    };
+    std::shared_ptr<const MeshEntry> read_entry(const std::string &name) const;
     template<class Loaded, class Load> const std::shared_ptr<const Loaded> &load_once(std::map<int, std::shared_ptr<const Loaded>> &known, const std::string &entry, Load load) const;
     void read_objects();
     void read_config();
@@ -160,8 +169,9 @@ private:
     std::vector<Object>         m_objects;
     std::vector<Plate>          m_plates;
     std::vector<Setting>        m_metadata;
-    mutable size_t                m_mesh_reads = 0;
+    mutable size_t                m_mesh_reads = 0, m_entry_reads = 0;
     mutable std::set<std::string> m_checked; // entries with meshes that are within the limits
+    mutable std::shared_ptr<const MeshEntry> m_last_entry; // when it has several meshes: they are mostly read one after the other
     mutable std::set<int>         m_kept;    // the mesh files that the project keeps and those that were read, by their number in the archive
     mutable unsigned long long    m_kept_bytes = 0;
     mutable std::map<int, std::shared_ptr<const SourceMesh>> m_kept_meshes; // by the same number
