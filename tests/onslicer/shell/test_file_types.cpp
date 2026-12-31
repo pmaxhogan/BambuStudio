@@ -2,6 +2,8 @@
 
 #include "onslicer/shell/FileTypes.hpp"
 
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <set>
 
@@ -376,6 +378,25 @@ TEST_CASE("The command Windows starts, and the settings that are file type boxes
     CHECK(extension_of_setting("associate_step") == L"step");
     CHECK(extension_of_setting("associate_stl") == L"stl");
     CHECK(extension_of_setting("sync_user_preset").empty());
+}
+
+// The app is compiled only on Windows. That its two functions end in the fork's is seen in the source.
+TEST_CASE("The app's ticks go through the fork", "[file_types]")
+{
+    std::ifstream in(std::string(ONSLICER_SOURCE_DIR) + "/src/slic3r/GUI/GUI_App.cpp", std::ios::binary);
+    REQUIRE(in);
+    const std::string app{ std::istreambuf_iterator<char>(in), {} };
+    CHECK(app.find("return ::Onslicer::refresh_file_type(extend); // fork code") != std::string::npos);
+    CHECK(app.find("return ::Onslicer::untick_file_type(extend); // fork code") != std::string::npos);
+    // Only the click that ticks a box takes a default over.
+    std::ifstream     handler(std::string(ONSLICER_SOURCE_DIR) + "/src/slic3r/GUI/Preferences.cpp", std::ios::binary);
+    const std::string click{ std::istreambuf_iterator<char>(handler), {} };
+    const size_t      claim = click.find("if (checkbox->GetValue() && Onslicer::uses_normal_settings_folder()) ::Onslicer::claim_file_type(param);");
+    CHECK(claim != std::string::npos);
+    CHECK(claim < click.find("wxGetApp().associate_files(L\"3mf\");"));
+    CHECK(app.find("claim_file_type") == std::string::npos);
+    // What upstream's code asks for at a start: the same id.
+    CHECK(app.find("prog_id             = L\" Onslicer.1\";") != std::string::npos);
 }
 
 #ifdef _WIN32

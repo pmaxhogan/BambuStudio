@@ -7,6 +7,7 @@
 #include "onslicer/UpdateActions.hpp" // fork code
 #include "onslicer/ClientName.hpp" // fork code
 #include "onslicer/Shell.hpp" // fork code
+#include "onslicer/shell/FileTypes.hpp" // fork code
 #include "GUI_Factories.hpp"
 #include "slic3r/GUI/DeviceWeb/DeviceWebPage.hpp"
 #include "slic3r/GUI/DeviceWeb/ViewModels/DevicePage/AmsControlWeb/ViewModel.hpp"
@@ -9414,12 +9415,13 @@ static bool del_win_registry(HKEY hkeyHive, const wchar_t *pszVar, const wchar_t
 void GUI_App::associate_files(std::wstring extend)
 {
     if (!Onslicer::uses_normal_settings_folder()) return; // fork code
+    return ::Onslicer::refresh_file_type(extend); // fork code
     wchar_t app_path[MAX_PATH];
     ::GetModuleFileNameW(nullptr, app_path, sizeof(app_path));
 
     std::wstring prog_path = L"\"" + std::wstring(app_path) + L"\"";
-    std::wstring prog_id = L" Onslicer.1"; // fork code
-    std::wstring prog_desc = L"Onslicer"; // fork code
+    std::wstring prog_id = L" Bambu.Studio.1";
+    std::wstring prog_desc = L"BambuStudio";
     std::wstring prog_command = prog_path + L" \"%1\"";
     std::wstring reg_base = L"Software\\Classes";
     std::wstring reg_extension = reg_base + L"\\." + extend;
@@ -9438,12 +9440,13 @@ void GUI_App::associate_files(std::wstring extend)
 void GUI_App::disassociate_files(std::wstring extend)
 {
     if (!Onslicer::uses_normal_settings_folder()) return; // fork code
+    return ::Onslicer::untick_file_type(extend); // fork code
     wchar_t app_path[MAX_PATH];
     ::GetModuleFileNameW(nullptr, app_path, sizeof(app_path));
 
     std::wstring prog_path = L"\"" + std::wstring(app_path) + L"\"";
-    std::wstring prog_id = L" Onslicer.1"; // fork code
-    std::wstring prog_desc = L"Onslicer"; // fork code
+    std::wstring prog_id = L" Bambu.Studio.1";
+    std::wstring prog_desc = L"BambuStudio";
     std::wstring prog_command = prog_path + L" \"%1\"";
     std::wstring reg_base = L"Software\\Classes";
     std::wstring reg_extension = reg_base + L"\\." + extend;
