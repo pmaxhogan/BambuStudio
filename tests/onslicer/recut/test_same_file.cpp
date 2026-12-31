@@ -708,7 +708,8 @@ TEST_CASE("A record with the id of a link belongs to this link only", "[recut][l
     CHECK(p.changed(was) == (which == "its own link" ? "1:2/2 X:0/1" : "1:0/2 X:1/1"));
 }
 
-// Not yet: waits for the mark on each solid.
+// Not yet: one piece from a cut that cannot be repeated refuses the update of the whole link. A piece of the first half is one, whosever
+// the other pieces of that cut are, so a mark on each solid would not change it.
 TEST_CASE("A cut of one half with another part that cannot be repeated does not stop the update of the other half", "[recut][links][same_file][contour][!shouldfail]")
 {
     Kept p(block(40.), block(45., 18.));
