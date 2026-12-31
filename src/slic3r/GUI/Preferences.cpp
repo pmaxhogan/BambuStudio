@@ -1821,12 +1821,13 @@ wxWindow *PreferencesDialog::create_other_tab()
 #ifdef _WIN32
     // ---- Associate Files To Bambu Studio (Windows only) ----
     auto title_associate_file = create_item_title(_L("Associate Files To Bambu Studio"), scrolled, _L("Associate Files To Bambu Studio"));
+    const wxString onslicer_default_apps = "\n" + _L("If Windows keeps opening these files with another app, choose Onslicer under Windows Settings > Default apps."); // fork code
     auto item_associate_3mf   = create_item_checkbox(_L("Associate .3mf files to Bambu Studio"), scrolled,
-                                                     _L("If enabled, sets Bambu Studio as default application to open .3mf files"), 50, "associate_3mf");
+                                                     _L("If enabled, sets Bambu Studio as default application to open .3mf files") + onslicer_default_apps, 50, "associate_3mf"); // fork code
     auto item_associate_stl   = create_item_checkbox(_L("Associate .stl files to Bambu Studio"), scrolled,
-                                                     _L("If enabled, sets Bambu Studio as default application to open .stl files"), 50, "associate_stl");
+                                                     _L("If enabled, sets Bambu Studio as default application to open .stl files") + onslicer_default_apps, 50, "associate_stl"); // fork code
     auto item_associate_step  = create_item_checkbox(_L("Associate .step/.stp files to Bambu Studio"), scrolled,
-                                                     _L("If enabled, sets Bambu Studio as default application to open .step files"), 50, "associate_step");
+                                                     _L("If enabled, sets Bambu Studio as default application to open .step files") + onslicer_default_apps, 50, "associate_step"); // fork code
     sizer->Add(title_associate_file, wxSizerFlags().Expand().Border(wxTOP, FromDIP(16)));
     sizer->Add(wrap_option_row(scrolled, item_associate_3mf), flags);
     sizer->Add(wrap_option_row(scrolled, item_associate_stl), flags);

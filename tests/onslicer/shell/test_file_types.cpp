@@ -395,6 +395,16 @@ TEST_CASE("The app's ticks go through the fork", "[file_types]")
     CHECK(claim != std::string::npos);
     CHECK(claim < click.find("wxGetApp().associate_files(L\"3mf\");"));
     CHECK(app.find("claim_file_type") == std::string::npos);
+    // All three boxes say where Windows has the last word.
+    std::ifstream      preferences(std::string(ONSLICER_SOURCE_DIR) + "/src/slic3r/GUI/Preferences.cpp", std::ios::binary);
+    const std::string  boxes{ std::istreambuf_iterator<char>(preferences), {} };
+    const std::string  added = "+ onslicer_default_apps, 50, \"associate_";
+    size_t             count = 0;
+    for (size_t at = boxes.find(added); at != std::string::npos; at = boxes.find(added, at + 1))
+        ++count;
+    CHECK(count == 3);
+    CHECK(boxes.find("_L(\"If Windows keeps opening these files with another app, choose Onslicer under Windows Settings > Default apps.\")") !=
+          std::string::npos);
     // What upstream's code asks for at a start: the same id.
     CHECK(app.find("prog_id             = L\" Onslicer.1\";") != std::string::npos);
 }
