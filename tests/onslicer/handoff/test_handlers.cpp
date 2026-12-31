@@ -180,7 +180,7 @@ TEST_CASE("A prepared update stays prepared until the app quits", "[handoff][han
     for (const std::string gone : { "m_plan.reset(", "swap(m_plan", "exchange(m_plan", "move(m_plan", "move(*m_plan" }) CHECK(places(update, gone).empty());
     CHECK(body(update, "void quit_for_update()").find("m_plan") == std::string::npos);
     // The clean-up after the last update would take the prepared one along.
-    CHECK(body(update, "void clean_up(std::time_t now)").find("{\n        if (m_lasted || m_plan || m_busy || now - m_start < 90) return;\n") == 0);
+    CHECK(body(update, "void clean_up(std::time_t now)").find("{\n        if (m_lasted || m_plan || m_busy) return;\n") == 0);
     CHECK(body(update, "    void finish()").find("if (m_plan && leave_to_helper(*m_plan, [this] { return start_exchange(); }))") != std::string::npos);
     const std::string ready = body(update, "wxString ready() const");
     CHECK(ready.find("m_plan && m_plan->way_back ? _L(\"The version from before is ready. The app tries to put it back when you quit.\") :") != std::string::npos);
@@ -299,7 +299,7 @@ TEST_CASE("A start counts as ended early only when the end of the wait was not w
     const std::string update = read(UPDATE), clean_up = body(update, "void clean_up(std::time_t now)");
     const size_t      round  = clean_up.find("if (!clean_up_round(m_lasted, m_not_counted, failed, report, taken, finish)) return;");
     REQUIRE(round != std::string::npos);
-    CHECK(places(update, "m_lasted").size() == 5); // nothing else sets it: here three times, finish(), and where it is made
+    CHECK(places(update, "m_lasted").size() == 6); // nothing else sets it: here four times, finish(), and where it is made
     CHECK(clean_up.find("session_lasted(m_installed, build_number(), &counted);") < clean_up.find("return counted;"));
     CHECK(clean_up.find("return counted;") < round);
     CHECK(clean_up.find("remove_left_files(") > round);
@@ -389,8 +389,13 @@ TEST_CASE("The user can tell why a program of a new version was refused", "[hand
 TEST_CASE("The files of an update that was tried are not removed right after it", "[handoff][handlers]")
 {
     const std::string clean_up = body(read(UPDATE), "void clean_up(std::time_t now)");
-    const size_t      waits    = clean_up.find(" || was_just_tried(state)) return;");
+    // It is asked with each timer event, also in the first 90 seconds: when nobody saw the end, the minute begins with that. Not
+    // while another window runs, which may be trying an update.
+    const size_t      waits    = clean_up.find("if (!other_processes_of(this_program()).empty() || was_just_tried(state) || now - m_start < 90) return;");
     REQUIRE(waits != std::string::npos);
+    // The question can write into the folder, so another copy of the app does not ask. Its clean-up ends after 90 seconds all the
+    // same: else it would remove what the first copy keeps, in the moment when that one is renamed.
+    CHECK(clean_up.find("        if (!other_owner(m_installed).empty()) {\n            if (now - m_start >= 90) m_lasted = true;\n            return;\n        }\n") < waits);
     for (const char *later : { "report_started(", "settle_update(", "session_lasted(", "remove_left_files(" }) CHECK(waits < clean_up.find(later));
 
     const std::string prepare = body(read(INSTALL), "std::optional<SwapPlan> prepare_update(");
