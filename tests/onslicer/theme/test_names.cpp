@@ -124,6 +124,17 @@ static std::vector<std::string> hints_of_the_app()
     return out;
 }
 
+// Texts that are changed in upstream's own file, because no themed copy is made of it (HOOKS.md).
+static std::vector<std::string> hand_wrapped()
+{
+    const std::string        code = read("src/slic3r/Config/Snapshot.cpp");
+    const std::string        open = "::Onslicer::ours(_L(\"";
+    std::vector<std::string> out;
+    for (size_t at = code.find(open); at != std::string::npos; at = code.find(open, at + 1))
+        out.push_back(code.substr(at + open.size(), code.find("\"))", at + open.size()) - at - open.size()));
+    return out;
+}
+
 // The literals of one piece of text, joined and still with their escapes: what a .po file has too.
 static std::string literals(const std::string &code, size_t at)
 {
@@ -200,10 +211,67 @@ TEST_CASE("Help > Report issue opens the fork's page", "[names]")
     CHECK(read("src/slic3r/GUI/onslicer/UpdateActions.cpp").find("\"https://github.com/pmaxhogan/BambuStudio/issues\"") != std::string::npos);
 }
 
+// A text that upstream adds with its name has to be looked at. Only texts of the catalog: not plain literals or web pages.
+TEST_CASE("Every text of the catalog with upstream's name is on one of the two lists", "[names]")
+{
+    std::vector<std::string> listed = hints_of_the_app();
+    CHECK(hand_wrapped().size() == 2);
+    for (const std::string &text : hand_wrapped())
+        listed.push_back(text);
+    for (const auto &[file, entry] : code_entries()) {
+        // Only an entry that is a text: the literal inside an expression says nothing about which texts are looked at.
+        const std::string what = entry.substr(entry.find(' ') + 1);
+        const size_t      from = what.rfind("= \"", 0) == 0 ? 2 : 0;
+        if (what[from] == '"')
+            listed.push_back(what.substr(from + 1, what.size() - from - 2));
+    }
+    std::vector<std::string> stays;
+    std::istringstream       in(read("onslicer/theme/stays.txt"));
+    for (std::string line; std::getline(in, line);) {
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        if (!line.empty() && line.front() != '#')
+            stays.push_back(line);
+    }
+    const auto starts = [](const std::string &text, const std::string &start) { return text.rfind(start, 0) == 0; };
+
+    std::set<std::string> ids;
+    std::istringstream    lines(read("bbl/i18n/BambuStudio.pot"));
+    std::string           line, id;
+    bool                  in_id = false;
+    while (std::getline(lines, line)) {
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        if (line.rfind("msgid \"", 0) == 0) {
+            id    = line.substr(7, line.size() - 8);
+            in_id = true;
+        } else if (in_id && line.size() > 1 && line.front() == '"')
+            id += line.substr(1, line.size() - 2);
+        else if (in_id) {
+            if (id.find("Bambu Studio") != std::string::npos || id.find("BambuStudio") != std::string::npos)
+                ids.insert(id);
+            in_id = false;
+        }
+    }
+    CHECK(ids.size() > 40);
+    for (const std::string &text : ids) {
+        INFO(text);
+        CHECK((std::any_of(listed.begin(), listed.end(), [&](const std::string &start) { return starts(text, start); }) ||
+               std::any_of(stays.begin(), stays.end(), [&](const std::string &start) { return starts(text, start); })));
+    }
+    // A line that no text starts with any more is stale.
+    for (const std::string &start : stays) {
+        INFO(start);
+        CHECK(std::any_of(ids.begin(), ids.end(), [&](const std::string &text) { return starts(text, start); }));
+    }
+}
+
 TEST_CASE("No translation of a listed text keeps upstream's name", "[names]")
 {
     const std::vector<std::string> hints = hints_of_the_app();
     std::set<std::string>          messages(hints.begin(), hints.end());
+    for (const std::string &text : hand_wrapped())
+        messages.insert(text);
     for (const auto &[file, entry] : code_entries()) {
         const std::string wanted = entry.substr(entry.find(' ') + 1);
         if (wanted.front() != '"')

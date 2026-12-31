@@ -24,6 +24,7 @@
 #include "../GUI/I18N.hpp"
 #include "../GUI/MainFrame.hpp"
 #include "../GUI/MsgDialog.hpp"
+#include "onslicer/theme/Ours.hpp" // fork code
 
 #include <wx/richmsgdlg.h>
 #include "libslic3r/Log.hpp"
@@ -594,8 +595,8 @@ bool take_config_snapshot_cancel_on_error(const AppConfig &app_config, Snapshot:
         return true;
     } catch (std::exception &err) {
         RichMessageDialog dlg(static_cast<wxWindow*>(wxGetApp().mainframe),
-            _L("BambuStudio has encountered an error while taking a configuration snapshot.") + "\n\n" + from_u8(err.what()) + "\n\n" + from_u8(message),
-            _L("BambuStudio error"),
+            ::Onslicer::ours(_L("BambuStudio has encountered an error while taking a configuration snapshot.")) + "\n\n" + from_u8(err.what()) + "\n\n" + from_u8(message), // fork code
+            ::Onslicer::ours(_L("BambuStudio error")), // fork code
             wxYES_NO);
         dlg.SetYesNoLabels(_L("Continue"), _L("Abort"));
         return dlg.ShowModal() == wxID_YES;

@@ -27,6 +27,7 @@ src/slic3r/GUI/Preferences.cpp: 1 "If enabled, sets Bambu Studio as default appl
 src/slic3r/GUI/WipeTowerDialog.cpp: 1 "Studio would re-calculate your flushing volumes everytime the filaments color changed or filaments changed. You could disable the auto-calculate in Bambu Studio > Preferences"
 src/slic3r/GUI/WipeTowerDialog.cpp: 1 = "Studio would re-calculate your flushing volumes everytime the filaments color changed or filaments changed. You could disable the auto-calculate in Bambu Studio > Preferences"
 src/slic3r/GUI/ReleaseNote.cpp: 1 "1. Please confirm Bambu Studio and your printer are in the same LAN."
+src/slic3r/GUI/ReleaseNote.cpp: 1 "Click OK to update the Network plug-in when Bambu Studio launches next time."
 src/slic3r/GUI/SendToPrinter.cpp: 1 "The printer is required to be in the same LAN as Bambu Studio."
 src/slic3r/GUI/BindDialog.cpp: 1 "Login failed. Please check the following items:\n"
 src/slic3r/GUI/Plater.cpp: 1 "Bambu Studio does not support sending .gcode files to print directly. You can send it to the printer and then start printing from the printer."
