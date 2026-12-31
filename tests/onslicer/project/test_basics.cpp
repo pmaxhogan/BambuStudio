@@ -290,6 +290,16 @@ TEST_CASE("Every reason of the cuts has a level", "[onslicer][policy]")
     CHECK(Findings::default_levels().at("cut-too-large") == "refuse");
 }
 
+TEST_CASE("The plan of the tool does not look for paint that a move can cost", "[onslicer][cuts][paint]")
+{
+    // With this off nothing is compared for it, see "Only some older versions are compared ..." of the core.
+    for (const char *paint : { "keep", "drop" }) {
+        Policy policy;
+        policy.apply("paint", paint);
+        CHECK_FALSE(options_of(policy).keeps_paint);
+    }
+}
+
 // "apply" moves the part. Only a caller that says so gets that.
 TEST_CASE("A part of an older arrangement is a question unless somebody answers it", "[onslicer][policy]")
 {

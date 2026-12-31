@@ -4090,6 +4090,65 @@ TEST_CASE("A piece of a newer version loses paint when the part goes back to whe
     CHECK(about_paint(r[0]) == may_be_missing(back == 0. ? "newer" : "newer, copy"));
 }
 
+TEST_CASE("Only some older versions are compared for the warning about paint, and for the others it comes without that", "[recut][links][paint][moved][copies][count]")
+{
+    // Nothing moves here, so what is compared has no warning. Each copy is painted and shows a version of its own.
+    const int  versions = GENERATE(8, 11);
+    const auto shape    = [](int i) { return box({ 5., 5., 0. }, { 45., 35. + 0.5 * i, 20. }); };
+    Linked     p;
+    const auto pieces   = p.cut(p.add("l_a", "a.stl", shape(0)));
+    REQUIRE(pieces.size() == 2);
+    paint_all(*pieces[0]->volumes[0]);
+    Model      before;
+    for (int i = 0; i < versions; ++i) {
+        before.add_object(*pieces[0])->name = "copy " + std::to_string(i);
+        REQUIRE(p.run({ p.update("l_a", "a.stl", shape(i + 1)) }, { WhenMoved::Stay, WhenUnsure::Apply })[0].status == LinkStatus::Updated);
+    }
+    for (const ModelObject *o : before.objects)
+        p.project.model.add_object(*o);
+    const std::vector<CR::RefreshEntry> file { { shape(versions), { 0 } } };
+    CR::Options                         options;
+    const CR::RefreshPlan               plan = CR::plan_refresh(p.project.model, p.project.recipe, file, options);
+    INFO(versions << " versions");
+    CHECK(plan.pieces.size() == size_t(versions));
+    CHECK(plan.work.moves == CR::MaxMovesCompared);
+    CHECK(plan.work.moves_triangles < CR::MaxMovesComparedTriangles);
+    std::vector<std::string> rest;
+    for (int i = int(CR::MaxMovesCompared); i < versions; ++i)
+        rest.push_back("copy " + std::to_string(i));
+    CHECK(CR::painted_and_moved(plan) == rest);
+    const std::string said = CR::report(plan, p.project.recipe);
+    CHECK((said.find("aint") == std::string::npos) == rest.empty());
+    CHECK((rest.empty() || said.find(may_be_missing(boost::algorithm::join(rest, ", "))) != std::string::npos));
+    // As onslicer-cli asks: it deals with paint by itself.
+    options.keeps_paint            = false;
+    const CR::RefreshPlan for_tool = CR::plan_refresh(p.project.model, p.project.recipe, file, options);
+    CHECK(for_tool.pieces.size() == size_t(versions));
+    CHECK(for_tool.work.moves == 0);
+}
+
+TEST_CASE("With very many triangles an older version is not compared, and the warning about paint comes", "[recut][links][paint][moved][copies][count]")
+{
+    // The piece shows the second version and the copy the first one, and the part never moves.
+    const auto shape = [](double angle) { return moved(its_make_sphere(20., angle), Vec3d(25., 20., 20.)); };
+    const auto large = shape(0.0062);
+    REQUIRE(double(large.indices.size()) > CR::MaxMovesComparedTriangles);
+    Linked     p;
+    const auto pieces = p.cut(p.add("l_a", "a.stl", shape(0.3)));
+    REQUIRE(pieces.size() == 2);
+    Model      before;
+    before.add_object(*pieces[0])->name = "copy";
+    REQUIRE(p.run({ p.update("l_a", "a.stl", shape(0.2)) }, { WhenMoved::Stay, WhenUnsure::Apply })[0].status == LinkStatus::Updated);
+    p.project.model.add_object(*before.objects[0]);
+    pieces[0]->name = "piece";
+    pieces[0]->volumes[0]->supported_facets.set_triangle_from_string(0, "4");
+    const CR::RefreshPlan plan = CR::plan_refresh(p.project.model, p.project.recipe, std::vector<CR::RefreshEntry> { { large, { 0 } } });
+    CHECK(plan.pieces.size() == 3);
+    CHECK_FALSE(plan.has(CR::Reason::PartMoved));
+    CHECK(plan.work.moves == 0);
+    CHECK(CR::painted_and_moved(plan) == std::vector<std::string> { "piece" });
+}
+
 TEST_CASE("A body of a split that moved through its cut can lose paint, and the user is told", "[recut][links][paint][moved][split]")
 {
     const bool is_cut = GENERATE(true, false);

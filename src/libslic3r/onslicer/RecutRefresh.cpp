@@ -584,7 +584,12 @@ void Planner::plan_pieces(const SolidPlan &solid)
         const SolidVersion &v           = record.versions[version];
         const auto          [it, first] = moves.try_emplace(version, v.follow != solid.follow);
         if (const indexed_triangle_set *was = first && !it->second ? mesh_of(v) : nullptr) {
+            const double  triangles = double(was->indices.size() + solid.mesh.indices.size());
             MoveCertainty certain;
+            if (plan.work.moves >= MaxMovesCompared || plan.work.moves_triangles + triangles > MaxMovesComparedTriangles)
+                return it->second = true; // nobody looks, so nobody can say that it did not
+            ++plan.work.moves;
+            plan.work.moves_triangles += triangles;
             it->second = frame_shift(*was, solid.mesh, options, nullptr, nullptr, &certain) && (certain.enough || was_cut(solid.solid));
         }
         return it->second;
@@ -712,7 +717,7 @@ void Planner::plan_pieces(const SolidPlan &solid)
         p.part_name   = part_name(*l.v);
         p.generation  = l.match.generation;
         // The paint of a body that moved goes with it, but not that on the faces of a cut that stayed.
-        p.paint_moved = is_painted(*l.v) && (moved_since(older) || (p.body_moved != Vec3d::Zero() && !faces_in_out(derive_view(journal, p.op, p.output)).empty()));
+        p.paint_moved = options.keeps_paint && is_painted(*l.v) && (moved_since(older) || (p.body_moved != Vec3d::Zero() && !faces_in_out(derive_view(journal, p.op, p.output)).empty()));
         p.current     = fingerprint(l.v->mesh().its);
         // Parts of one object move with their bodies. An object of its own stays where the user put it.
         p.stay        = p.body_moved != Vec3d::Zero() && std::none_of(live.begin(), live.end(), [&](const Live &o) {
