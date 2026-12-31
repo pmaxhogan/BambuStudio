@@ -381,9 +381,16 @@ private:
     // What the last update left. Not while the helper or another window works with it, also one of the version before.
     void clean_up(std::time_t now)
     {
-        if (m_lasted || m_plan || m_busy || now - m_start < 90) return;
+        if (m_lasted || m_plan || m_busy) return;
+        // Another copy uses the folder, and only that one writes in it. After 90 seconds this session is done with it, also when
+        // that copy is renamed or removed later: what it kept is then for the next session to judge.
+        if (!other_owner(m_installed).empty()) {
+            if (now - m_start >= 90) m_lasted = true;
+            return;
+        }
         const std::filesystem::path state = state_folder(m_installed);
-        if (!other_processes_of(this_program()).empty() || was_just_tried(state)) return;
+        // The minute after a trial whose end nobody saw begins when this first asks for it, so it asks from the first timer event on.
+        if (!other_processes_of(this_program()).empty() || was_just_tried(state) || now - m_start < 90) return;
         std::string failed;
         guarded("the end of the wait after an update", [&] {
             bool done = false;

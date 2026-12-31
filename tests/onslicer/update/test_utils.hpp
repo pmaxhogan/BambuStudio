@@ -179,6 +179,24 @@ inline void write_file(const std::filesystem::path &file, const std::string &tex
     std::ofstream(file, std::ios::binary) << text;
 }
 
+// The folder `name` in `source` as the package of a release, made with the tools that the updater unpacks it with.
+inline void pack_app(const std::filesystem::path &source, const std::string &name, const std::filesystem::path &package)
+{
+    using namespace Slic3r::Onslicer;
+    ChildProcess tool;
+    std::string  error;
+#ifdef __APPLE__
+    REQUIRE(tool.start({ "/usr/bin/ditto", "-c", "-k", "--keepParent", (source / name).string(), package.string() }, error));
+#elif defined(_WIN32)
+    wchar_t system[MAX_PATH] = L"";
+    GetSystemDirectoryW(system, MAX_PATH);
+    REQUIRE(tool.start({ path_to_utf8(std::filesystem::path(system) / "tar.exe"), "-a", "-cf", path_to_utf8(package), "-C", path_to_utf8(source), name }, error, {}, true));
+#else
+    REQUIRE(tool.start({ "/usr/bin/zip", "-qry", package.string(), name }, error, source.string()));
+#endif
+    REQUIRE(tool.wait(120.) == 0);
+}
+
 inline size_t files_in(const std::filesystem::path &folder)
 {
     return size_t(std::distance(std::filesystem::directory_iterator(folder), std::filesystem::directory_iterator()));

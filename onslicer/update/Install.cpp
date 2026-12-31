@@ -99,6 +99,9 @@ bool leads_out(const fs::path &app)
     return bool(ec);
 }
 
+// The user stopped the update. A No stays a No.
+bool is_stopped(const GoesOn &goes_on) { return goes_on && !goes_on(); }
+
 bool ignored(const fs::path &name) { return name == "__MACOSX" || name == ".DS_Store" || name == "Thumbs.db" || name == "desktop.ini"; }
 
 } // namespace
@@ -299,7 +302,18 @@ std::string other_owner(const fs::path &installed)
     return name;
 }
 
-std::optional<fs::path> unpack(const fs::path &package, const fs::path &state, std::string &error)
+// Like wait(), but nothing also when the user does not want to go on. It looks for that at once and then every 0.2 seconds.
+// Whoever calls it ends the program then.
+static std::optional<int> wait_while(ChildProcess &program, double seconds, const GoesOn &goes_on)
+{
+    for (const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);;) {
+        if (is_stopped(goes_on)) return std::nullopt;
+        if (const std::optional<int> code = program.wait(std::min(seconds, 0.2))) return code;
+        if (std::chrono::steady_clock::now() >= end) return std::nullopt;
+    }
+}
+
+std::optional<fs::path> unpack(const fs::path &package, const fs::path &state, std::string &error, const GoesOn &goes_on)
 {
     std::error_code ec;
     const fs::path  into = state / "new";
@@ -321,10 +335,11 @@ std::optional<fs::path> unpack(const fs::path &package, const fs::path &state, s
 #endif
     if (!started)
         return std::nullopt;
-    const std::optional<int> code = tool.wait(600.);
+    const std::optional<int> code = wait_while(tool, 600., goes_on);
     if (code.value_or(-1) != 0) {
         tool.kill();
-        error = "the package could not be unpacked";
+        tool.wait(2.); // it writes into the folder that is removed next
+        error = !code && is_stopped(goes_on) ? "" : "the package could not be unpacked";
         return std::nullopt;
     }
     std::vector<fs::path> entries;
@@ -342,10 +357,10 @@ std::optional<fs::path> unpack(const fs::path &package, const fs::path &state, s
 }
 
 // Starts one of the programs of the new version and returns the code with which it ends. Nothing with a reason in `error`: it
-// was not started. Nothing without one: it was killed after that time. This waits up to 2 seconds for its end, and runs_in()
-// looks for it after that.
+// was not started. Nothing without one: it was killed after that time, or because the user stopped the update. This waits up
+// to 2 seconds for its end, and runs_in() looks for it after that.
 static std::vector<ChildProcess> &not_ended();
-static std::optional<int> try_program(const std::vector<std::string> &command, const fs::path &folder, double seconds, std::string &error)
+static std::optional<int> try_program(const std::vector<std::string> &command, const fs::path &folder, double seconds, std::string &error, const GoesOn &goes_on)
 {
     const NoErrorWindows quiet;
     ChildProcess         trial;
@@ -354,7 +369,7 @@ static std::optional<int> try_program(const std::vector<std::string> &command, c
         if (error.empty()) error = "no reason is known";
         return std::nullopt;
     }
-    const std::optional<int> code = trial.wait(seconds);
+    const std::optional<int> code = wait_while(trial, seconds, goes_on);
     if (!code) {
         trial.kill();
         if (!trial.wait(2.)) not_ended().push_back(std::move(trial));
@@ -370,7 +385,7 @@ static std::string why_not(const std::string &program, const std::optional<int> 
     return program + " did not answer within " + time;
 }
 
-bool starts(const fs::path &app, std::string &error)
+bool starts(const fs::path &app, std::string &error, const GoesOn &goes_on)
 {
 #ifdef __APPLE__
     ChildProcess verify;
@@ -378,8 +393,15 @@ bool starts(const fs::path &app, std::string &error)
         error = "the new version could not be checked (" + error + ")";
         return false;
     }
-    const std::optional<int> checked = verify.wait(300.);
-    if (!checked) verify.kill();
+    const std::optional<int> checked = wait_while(verify, 300., goes_on);
+    if (!checked) {
+        verify.kill();
+        verify.wait(2.);
+    }
+    if (!checked && is_stopped(goes_on)) {
+        error.clear();
+        return false;
+    }
     if (checked.value_or(-1) != 0) { // 1: the check failed, see "man codesign". Also without a signature.
         error = !checked ? "the new version could not be checked within five minutes" : *checked == 1 ? "the new version did not pass the signature check of macOS" : "the new version could not be checked (code " + std::to_string(*checked) + ")";
         return false;
@@ -390,16 +412,18 @@ bool starts(const fs::path &app, std::string &error)
         error = "the package does not contain the app";
         return false;
     }
-    const std::optional<int> code = try_program({ path_to_utf8(program), "--help" }, app.parent_path(), 180., error);
+    const std::optional<int> code = try_program({ path_to_utf8(program), "--help" }, app.parent_path(), 180., error, goes_on);
     if (code.value_or(-1) == 0) return true;
+    if (!code && error.empty() && is_stopped(goes_on)) return false;
     error = why_not("the new version", code, error, "three minutes");
     return false;
 }
 
-bool helper_starts(const fs::path &app, int build, std::string &error)
+bool helper_starts(const fs::path &app, int build, std::string &error, const GoesOn &goes_on)
 {
-    const std::optional<int> code = try_program({ path_to_utf8(helper_in(app)), "--is-build", std::to_string(build) }, app.parent_path(), 60., error);
+    const std::optional<int> code = try_program({ path_to_utf8(helper_in(app)), "--is-build", std::to_string(build) }, app.parent_path(), 60., error, goes_on);
     if (code.value_or(-1) == 0) return true;
+    if (!code && error.empty() && is_stopped(goes_on)) return false;
     // Also for 1, "another build" in helper.cpp: has_build() has just found this build in its file.
     error = why_not("the update helper of the new version", code, error, "a minute");
     return false;
@@ -519,7 +543,7 @@ bool was_just_tried(const fs::path &state)
     return false;
 }
 
-bool try_version(const fs::path &state, const std::function<bool()> &goes_on, const std::function<bool()> &app, const std::function<bool()> &helper, std::string &error)
+bool try_version(const fs::path &state, const GoesOn &goes_on, const std::function<bool()> &app, const std::function<bool()> &helper, std::string &error)
 {
     if (!goes_on()) return false; // before the mark: nothing was started
     if (!write_mark(state, "begun")) { // it would not hold the clean-up
@@ -546,7 +570,7 @@ bool clear_next(const fs::path &state)
     return !ec && !old;
 }
 
-// The build in a count, or 0. The two numbers after it change with every start.
+// The build in a count, or 0. The numbers after it change with every start.
 static int counted_build(const fs::path &file) { return std::atoi(first_line(file).c_str()); }
 
 bool is_half_used(const fs::path &state, int own_build)
@@ -610,9 +634,15 @@ static bool move_folder(const SwapPlan &plan, const fs::path &from, const fs::pa
 
 bool use_update(SwapPlan &plan, std::string &error)
 {
-    if (plan.way_back) return true;
-    const fs::path  next = next_in(plan.state) / "new", place = plan.state / "new", old = plan.state / "old";
     std::error_code ec, none;
+    if (plan.way_back) {
+        // The build that runs has not ended yet, and will be in the folder then. So its files stay for the minute, too. Without
+        // the mark, for example on a full disk, the way back goes on all the same.
+        fs::create_directory(next_in(plan.state), ec);
+        write_mark(plan.state, "begun");
+        return true;
+    }
+    const fs::path next = next_in(plan.state) / "new", place = plan.state / "new", old = plan.state / "old";
     error = "the prepared version could not be put in its place";
     fs::remove(plan.state / OLD_COUNT, ec); // first: it says that what is in "old" is whole
     if (!ec) fs::remove_all(old, ec);
@@ -697,12 +727,12 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
         }
         if (!download(feed, release, package, progress, error))
             return std::nullopt;
-        const std::optional<fs::path> fresh = unpack(package, next, error);
+        const auto goes_on = [&] { return !progress || progress(release.size, release.size); };
+        const std::optional<fs::path> fresh = unpack(package, next, error, goes_on);
         fs::remove(package, ec);
         if (!fresh || !has_build(*fresh, release.build, error))
             return std::nullopt;
-        const auto goes_on = [&] { return !progress || progress(release.size, release.size); };
-        if (!try_version(state, goes_on, [&] { return starts(*fresh, error); }, [&] { return helper_starts(*fresh, release.build, error); }, error))
+        if (!try_version(state, goes_on, [&] { return starts(*fresh, error, goes_on); }, [&] { return helper_starts(*fresh, release.build, error, goes_on); }, error))
             return std::nullopt;
         // With a wrong list it could never be updated again.
         if (error = why_not_replaceable(*fresh); !error.empty()) {

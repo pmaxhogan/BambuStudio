@@ -180,7 +180,7 @@ TEST_CASE("A prepared update stays prepared until the app quits", "[handoff][han
     for (const std::string gone : { "m_plan.reset(", "swap(m_plan", "exchange(m_plan", "move(m_plan", "move(*m_plan" }) CHECK(places(update, gone).empty());
     CHECK(body(update, "void quit_for_update()").find("m_plan") == std::string::npos);
     // The clean-up after the last update would take the prepared one along.
-    CHECK(body(update, "void clean_up(std::time_t now)").find("{\n        if (m_lasted || m_plan || m_busy || now - m_start < 90) return;\n") == 0);
+    CHECK(body(update, "void clean_up(std::time_t now)").find("{\n        if (m_lasted || m_plan || m_busy) return;\n") == 0);
     CHECK(body(update, "    void finish()").find("if (m_plan && leave_to_helper(*m_plan, [this] { return start_exchange(); }))") != std::string::npos);
     const std::string ready = body(update, "wxString ready() const");
     CHECK(ready.find("m_plan && m_plan->way_back ? _L(\"The version from before is ready. The app tries to put it back when you quit.\") :") != std::string::npos);
@@ -200,6 +200,19 @@ TEST_CASE("The download of an update stops when the app closes", "[handoff][hand
 {
     const std::string loading = body(read(UPDATE), "    void update(const Release &release)");
     CHECK(loading.find("while (!work.done()) {\n                    if (wxGetApp().is_closing() || m_exiting) work.stop();\n") != std::string::npos);
+    // So do the unpacking and the check: each program that they start is waited for in short steps, and its end, too.
+    const std::string install = read(INSTALL), prepare = body(install, "std::optional<SwapPlan> prepare_update(");
+    CHECK(places(install, ".wait(seconds").empty());
+    CHECK(places(install, "wait_while(").size() == 4); // itself, the tool that unpacks, the signature, and both programs of the new version
+    for (const char *end : { "        tool.kill();\n        tool.wait(2.);", "        verify.kill();\n        verify.wait(2.);", "        trial.kill();\n        if (!trial.wait(2.))" }) {
+        INFO(end);
+        CHECK(places(install, end).size() == 1);
+    }
+    CHECK(places(install, ".kill();").size() == 3);
+    for (const char *step : { "unpack(package, next, error, goes_on)", "starts(*fresh, error, goes_on)", "helper_starts(*fresh, release.build, error, goes_on)" }) {
+        INFO(step);
+        CHECK(prepare.find(step) != std::string::npos);
+    }
 }
 
 TEST_CASE("A message about a failure says only what is known", "[handoff][handlers]")
@@ -286,7 +299,7 @@ TEST_CASE("A start counts as ended early only when the end of the wait was not w
     const std::string update = read(UPDATE), clean_up = body(update, "void clean_up(std::time_t now)");
     const size_t      round  = clean_up.find("if (!clean_up_round(m_lasted, m_not_counted, failed, report, taken, finish)) return;");
     REQUIRE(round != std::string::npos);
-    CHECK(places(update, "m_lasted").size() == 5); // nothing else sets it: here three times, finish(), and where it is made
+    CHECK(places(update, "m_lasted").size() == 6); // nothing else sets it: here four times, finish(), and where it is made
     CHECK(clean_up.find("session_lasted(m_installed, build_number(), &counted);") < clean_up.find("return counted;"));
     CHECK(clean_up.find("return counted;") < round);
     CHECK(clean_up.find("remove_left_files(") > round);
@@ -367,8 +380,8 @@ TEST_CASE("The user can tell why a program of a new version was refused", "[hand
     CHECK(why.find("return program + \" did not answer within \" + time;") != std::string::npos);
     CHECK(app.find("path_to_utf8(app) }, error)) {\n        error = \"the new version could not be checked (\" + error + \")\";\n        return false;") != std::string::npos);
     CHECK(app.find("error = !checked ? \"the new version could not be checked within five minutes\" : *checked == 1 ? \"the new version did not pass the signature check of macOS\" : \"the new version could not be checked (code \" + std::to_string(*checked) + \")\";") != std::string::npos);
-    CHECK(app.find("app.parent_path(), 180., error);\n    if (code.value_or(-1) == 0) return true;\n    error = why_not(\"the new version\", code, error, \"three minutes\");") != std::string::npos);
-    CHECK(helper.find("\"--is-build\", std::to_string(build) }, app.parent_path(), 60., error);\n    if (code.value_or(-1) == 0) return true;\n") != std::string::npos);
+    CHECK(app.find("app.parent_path(), 180., error, goes_on);\n    if (code.value_or(-1) == 0) return true;\n    if (!code && error.empty() && is_stopped(goes_on)) return false;\n    error = why_not(\"the new version\", code, error, \"three minutes\");") != std::string::npos);
+    CHECK(helper.find("\"--is-build\", std::to_string(build) }, app.parent_path(), 60., error, goes_on);\n    if (code.value_or(-1) == 0) return true;\n") != std::string::npos);
     CHECK(helper.find("error = why_not(\"the update helper of the new version\", code, error, \"a minute\");") != std::string::npos);
 }
 
@@ -376,15 +389,20 @@ TEST_CASE("The user can tell why a program of a new version was refused", "[hand
 TEST_CASE("The files of an update that was tried are not removed right after it", "[handoff][handlers]")
 {
     const std::string clean_up = body(read(UPDATE), "void clean_up(std::time_t now)");
-    const size_t      waits    = clean_up.find(" || was_just_tried(state)) return;");
+    // It is asked with each timer event, also in the first 90 seconds: when nobody saw the end, the minute begins with that. Not
+    // while another window runs, which may be trying an update.
+    const size_t      waits    = clean_up.find("if (!other_processes_of(this_program()).empty() || was_just_tried(state) || now - m_start < 90) return;");
     REQUIRE(waits != std::string::npos);
+    // The question can write into the folder, so another copy of the app does not ask. Its clean-up ends after 90 seconds all the
+    // same: else it would remove what the first copy keeps, in the moment when that one is renamed.
+    CHECK(clean_up.find("        if (!other_owner(m_installed).empty()) {\n            if (now - m_start >= 90) m_lasted = true;\n            return;\n        }\n") < waits);
     for (const char *later : { "report_started(", "settle_update(", "session_lasted(", "remove_left_files(" }) CHECK(waits < clean_up.find(later));
 
     const std::string prepare = body(read(INSTALL), "std::optional<SwapPlan> prepare_update(");
     size_t            at      = 0;
     for (const char *step : { "if (is_in_use(state, error)) return std::nullopt;", "for (; was_just_tried(state); ", "settle_update(", "clear_next(state)", "prepare_state_folder(state, error)",
                               // The build is known before anything is started, and the mark is there before.
-                              "!has_build(*fresh, release.build, error))", "progress(release.size, release.size); };", "if (!try_version(state, goes_on, [&] { return starts(*fresh, error); }, [&] { return helper_starts(*fresh, release.build, error); }, error))" }) {
+                              "progress(release.size, release.size); };", "!has_build(*fresh, release.build, error))", "if (!try_version(state, goes_on, [&] { return starts(*fresh, error, goes_on); }, [&] { return helper_starts(*fresh, release.build, error, goes_on); }, error))" }) {
         INFO(step);
         const size_t found = prepare.find(step, at);
         REQUIRE(found != std::string::npos);
@@ -431,6 +449,8 @@ TEST_CASE("Only the last step before the end of the app starts the exchange", "[
     CHECK(body(update, "std::string start_exchange()").find("start_helper(") != std::string::npos);
     CHECK(places(update, "start_exchange()").size() == 2); // itself and the one call
     CHECK(body(update, "    void finish()").find("start_exchange()") != std::string::npos);
+    // An update moves to its place first, and a way back is marked first.
+    CHECK(body(update, "std::string start_exchange()").find("if (use_update(*m_plan, error) && start_helper(*m_plan, arguments, error)) return {};") != std::string::npos);
     CHECK(places(update, "finish()").size() == 2); // itself and finish_update()
     const std::string app = read("src/slic3r/GUI/GUI_App.cpp");
     REQUIRE(places(app, "Onslicer::finish_update();").size() == 1);
