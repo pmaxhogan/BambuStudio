@@ -2150,7 +2150,8 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
     // Pieces of recorded cuts.
     const char *unsure_code = "";
     if (!found.solids.empty()) {
-        plan.entries = { { plan.mesh, found.solids } };
+        const bool whole_copy = std::any_of(found.volumes.begin(), found.volumes.end(), [](const LinkedVolume &at) { return !at.piece; });
+        plan.entries = { { plan.mesh, found.solids, whole_copy } };
         plan.options.moved_part = answers.moved == WhenMoved::Stay ? MovedPart::KeepPlane : answers.moved == WhenMoved::Follow ? MovedPart::FollowPart : MovedPart::Ask;
         if (plan.update.body_is_same)
             plan.options.levels[Reason::BodyReplaced] = Level::Warn;

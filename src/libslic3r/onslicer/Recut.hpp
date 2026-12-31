@@ -621,7 +621,8 @@ struct PlanWork
     size_t moves { 0 };                                         // see MaxMovesCompared
     double moves_triangles { 0. };
 };
-// A piece of a copy of the part that stays as it is: one cut of this copy cannot be repeated, and another copy can be updated.
+// A piece of a copy of the part that stays as it is: one cut of this copy cannot be repeated, and another copy can be updated,
+// or was never cut.
 struct StayingPiece
 {
     ObjectID volume_id;
@@ -686,6 +687,9 @@ struct RefreshEntry
 {
     indexed_triangle_set mesh;
     std::set<int>        solids;
+    // The caller has a copy of this part that was never cut, and brings it to this file or knows that it has its shape. Then a copy
+    // with a cut that cannot be repeated stays, see RefreshPlan::staying, also when no other piece can be updated.
+    bool                 whole_copy { false };
 };
 // Changes nothing. Plans the solids of the entries. All others are left alone, and say nothing about these: what is decided
 // for solids of the same part together, as where a part moved to, needs them in ONE entry. Two entries can be about files of
