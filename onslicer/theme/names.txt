@@ -49,3 +49,7 @@ src/slic3r/GUI/GUI_App.cpp: 1 wxString(SLIC3R_APP_NAME)
 src/slic3r/GUI/AMSSetting.cpp: 3 SLIC3R_APP_NAME + _L("Info")
 src/slic3r/GUI/AMSMaterialsSetting.cpp: 1 SLIC3R_APP_NAME + _L("Info")
 src/slic3r/GUI/PhysicalPrinterDialog.cpp: 1 SLIC3R_APP_NAME
+
+# The hints (their texts come from resources/data/hints.ini) and the tooltip of the Helio access token
+src/slic3r/GUI/HintNotification.cpp: 1 _utf8(fulltext)
+src/slic3r/GUI/HelioReleaseNote.cpp: 1 "Personal Access Token (PAT)\n\nA secure credential that verifies your identity with Helio services. "

@@ -100,6 +100,26 @@ static std::vector<std::pair<std::string, std::string>> code_entries()
     return out;
 }
 
+// The lines of hints.ini whose text names upstream's app, as the translations have them.
+static std::vector<std::string> hints_of_the_app()
+{
+    std::istringstream       lines(read("resources/data/hints.ini"));
+    std::vector<std::string> out;
+    std::string              line;
+    while (std::getline(lines, line)) {
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        if (line.rfind("text = ", 0) == 0 && line.find("Bambu Studio") != std::string::npos) {
+            std::string id = line.substr(7);
+            for (size_t at = id.find('"'); at != std::string::npos; at = id.find('"', at + 2))
+                if (at == 0 || id[at - 1] != '\\')
+                    id.insert(at, "\\");
+            out.push_back(id);
+        }
+    }
+    return out;
+}
+
 // The literals of one piece of text, joined and still with their escapes: what a .po file has too.
 static std::string literals(const std::string &code, size_t at)
 {
@@ -134,12 +154,23 @@ TEST_CASE("Every listed text of the C++ files is there and has upstream's name",
             const std::string text = literals(wrapped, begin + open.size());
             const std::string call = wrapped.substr(begin, 200);
             named = named || text.find("Bambu Studio") != std::string::npos || text.find("BambuStudio") != std::string::npos ||
-                    call.find("SLIC3R_APP_NAME") != std::string::npos;
+                    call.find("SLIC3R_APP_NAME") != std::string::npos ||
+                    // The hints: their texts come from hints.ini.
+                    (call.find("_utf8(fulltext)") != std::string::npos && !hints_of_the_app().empty());
         }
         CHECK(named);
         ++count;
     }
     CHECK(count > 30);
+}
+
+TEST_CASE("The hints and the token tooltip that name the app get the fork's name", "[names]")
+{
+    const std::string names = read("onslicer/theme/names.txt");
+    const auto        copy  = [&names](const std::string &file) { return wrap_texts(read(file), keys_of(names, file)); };
+    CHECK(hints_of_the_app().size() == 3);
+    CHECK(copy("src/slic3r/GUI/HintNotification.cpp").find("fulltext = ::Onslicer::ours(_utf8(fulltext));") != std::string::npos);
+    CHECK(copy("src/slic3r/GUI/HelioReleaseNote.cpp").find("::Onslicer::ours(_L(\"Personal Access Token (PAT)") != std::string::npos);
 }
 
 // Plain literals do not go through the translation, so these are changed in upstream's files (HOOKS.md).
@@ -167,7 +198,8 @@ TEST_CASE("Help > Report issue opens the fork's page", "[names]")
 
 TEST_CASE("No translation of a listed text keeps upstream's name", "[names]")
 {
-    std::set<std::string> messages;
+    const std::vector<std::string> hints = hints_of_the_app();
+    std::set<std::string>          messages(hints.begin(), hints.end());
     for (const auto &[file, entry] : code_entries()) {
         const std::string wanted = entry.substr(entry.find(' ') + 1);
         if (wanted.front() != '"')
@@ -180,7 +212,7 @@ TEST_CASE("No translation of a listed text keeps upstream's name", "[names]")
     // company, "Bambu Lab"), and how Korean, Japanese, Russian and Chinese write it.
     const std::regex theirs("Bambu(?! Lab)|Bamboo|\xEB\xB1\x80\xEB\xB6\x80|\xE3\x83\x90\xE3\x83\xB3\xE3\x83\x96\xE3\x83\xBC|"
                             "\xD0\x91\xD0\xB0\xD0\xBC\xD0\xB1\xD1\x83|\xE6\x8B\x93\xE7\xAB\xB9");
-    size_t           languages = 0, translations = 0;
+    size_t           languages = 0, translations = 0, translated_hints = 0;
     for (const auto &folder : std::filesystem::directory_iterator(std::string(ONSLICER_SOURCE_DIR) + "/bbl/i18n")) {
         if (!folder.is_directory())
             continue;
@@ -192,6 +224,7 @@ TEST_CASE("No translation of a listed text keeps upstream's name", "[names]")
                 INFO(name << ": " << text);
                 CHECK_FALSE(std::regex_search(Onslicer::ours(text), theirs));
                 ++translations;
+                translated_hints += std::count(hints.begin(), hints.end(), id);
             }
         };
         while (std::getline(lines, line)) {
@@ -215,6 +248,7 @@ TEST_CASE("No translation of a listed text keeps upstream's name", "[names]")
         ++languages;
     }
     CHECK(messages.size() > 25);
+    CHECK(translated_hints > 20);
     CHECK(languages > 20);
     CHECK(translations > 500);
 }

@@ -17,6 +17,7 @@ inline constexpr const char *THEIR_NAMES[] = {
     "Bambu Studio", "BambuStudio", "Studio Bambu",
     "Bambu St\xC3\xBA" "di\xC3\xB3",                                      // Hungarian, both letters with an accent
     "Bambu Studi\xC3\xB3",                                                // Hungarian, one
+    "Bambu Studiu",                                                       // Czech, in "in ..."
     "Bambu St\xC3\xBC" "dyo",                                              // Turkish
     "Bambu Est\xC3\xBA" "dio",                                             // Portuguese of Brazil
     "\xEB\xB1\x80\xEB\xB6\x80 \xEC\x8A\xA4\xED\x8A\x9C\xEB\x94\x94\xEC\x98\xA4", // Korean
