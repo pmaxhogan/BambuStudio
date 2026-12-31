@@ -3686,6 +3686,61 @@ TEST_CASE("A linked part with paint of too many levels is not updated", "[recut]
     CHECK(same(v->mesh().its, moved(block(44.), -CR::used_bounding_box(block(44.)).center())));
 }
 
+TEST_CASE("A linked part of which a piece has paint of too many levels is not updated, and nobody is asked about it", "[recut][links][paint]")
+{
+    const auto   paint = [](int depth) { return std::string(size_t(depth) + 1, '4') + std::string(size_t(depth), '1'); };
+    const bool   split = GENERATE(false, true), shifted = GENERATE(false, true);
+    const int    layer = GENERATE(0, 1, 2, 3), depth = GENERATE(64, 65);
+    INFO("split " << split << ", moved in its file " << shifted << ", layer " << layer << ", depth " << depth);
+    const auto   shape = [&](double y) { return split ? block(y) + box({ 100., 0., 0. }, { 120., y, 20. }) : block(y); };
+    const auto   by    = [&](double y) { return moved(shape(y), shifted ? Vec3d(0., 0., 5.) : Vec3d(0., 0., 0.)); };
+    Linked       p;
+    ModelObject *object = p.add("l_a", "a.stl", shape(40.)), *other = p.add("l_b", "b.stl", block());
+    const std::vector<ModelVolume *> pieces = [&] {
+        if (split)
+            return p.project.split(object);
+        std::vector<ModelVolume *> out;
+        for (ModelObject *o : p.cut(object))
+            out.push_back(o->volumes[0]);
+        return out;
+    }();
+    REQUIRE(pieces.size() == 2);
+    ModelVolume *            v        = pieces[1];
+    FacetsAnnotation *const  layers[] = { &v->supported_facets, &v->seam_facets, &v->mmu_segmentation_facets, &v->fuzzy_skin_facets };
+    layers[layer]->set_triangle_from_string(0, paint(depth));
+    const TriangleMesh *const meshes[] = { pieces[0]->mesh_ptr(), pieces[1]->mesh_ptr() };
+    const auto               was      = layers[layer]->get_data();
+    const json               link     = p.link(0);
+    const std::string        journal  = CR::to_json(p.project.recipe.journal);
+    const CR::UpdateAnswers  asks { WhenMoved::Ask, WhenUnsure::Ask }, stays { WhenMoved::Stay, WhenUnsure::Ask };
+    if (depth == 64) {
+        const auto r = p.run({ p.update("l_a", "a.stl", by(44.)) }, stays);
+        INFO(r[0].message);
+        CHECK(r[0].status == LinkStatus::Updated);
+        CHECK(r[0].pieces == 2);
+        if (!shifted)
+            CHECK_FALSE(layers[layer]->empty());
+        return;
+    }
+    const auto r = p.run({ p.update("l_a", "a.stl", by(44.)), p.update("l_b", "b.stl", block(44.)) }, asks);
+    REQUIRE(r.size() == 2);
+    CHECK(r[0].status == LinkStatus::Refused);
+    CHECK(r[0].code == "paint-too-deep");
+    CHECK(r[0].message == (split ? v->name : v->get_object()->name) + ": The paint is too detailed to be kept on a new mesh. Remove it, then update again.");
+    // The other link does not wait for it.
+    CHECK(r[1].status == LinkStatus::Updated);
+    CHECK(same(other->volumes[0]->mesh().its, moved(block(44.), -CR::used_bounding_box(block(44.)).center())));
+    for (size_t i = 0; i < 2; ++i)
+        CHECK(pieces[i]->mesh_ptr() == meshes[i]);
+    CHECK(layers[layer]->get_data() == was);
+    CHECK(p.link(0) == link);
+    CHECK(CR::to_json(p.project.recipe.journal) == journal);
+    // Without the paint it can be updated.
+    layers[layer]->reset();
+    CHECK(p.run({ p.update("l_a", "a.stl", by(44.)) }, stays)[0].status == LinkStatus::Updated);
+    CHECK(v->mesh_ptr() != meshes[1]);
+}
+
 TEST_CASE("Pieces of the linked part in a cut that cannot be repeated stop the update, or stay and are named, which was a refusal before", "[recut][links][names][not_this][contour]")
 {
     // The linked part is there twice. One is cut by a plane. The other one is in an object with a part that is another one,

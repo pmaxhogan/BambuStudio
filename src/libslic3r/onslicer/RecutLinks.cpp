@@ -2042,7 +2042,7 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
             same && same->whole_file && (same->shift - swap.c_old).cwiseAbs().maxCoeff() < 1e-3)
             continue;
         if (!is_paint_within_limits(v))
-            return end(LinkStatus::Refused, object.name + ": The paint is too detailed to be kept on a new mesh. Remove it, then update again.", PaintTooDeep);
+            return end(LinkStatus::Refused, object.name + ": " + describe(Finding { Reason::PaintTooDeep }, {}), PaintTooDeep);
         const SourceChange change = compare_source(translated(v.mesh().its, swap.c_old), plan.mesh, options);
         if (change.moved) {
             moved = change.moved->norm();
@@ -2081,7 +2081,7 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
             return end(LinkStatus::Declined, shape_question(plan.refresh, recipe), to_string(Reason::FoundByShape));
         }
         const bool undecided    = std::any_of(plan.refresh.findings.begin(), plan.refresh.findings.end(), [](const Finding &f) { return f.reason == Reason::InferredAmbiguous && f.level == Level::Ask; });
-        if (undecided && answers.unsure != WhenUnsure::Ask) {
+        if (undecided && answers.unsure != WhenUnsure::Ask && !plan.refresh.has(Reason::PaintTooDeep)) {
             std::string message = "The part was left as it is.";
             for (const Finding &f : plan.refresh.findings)
                 if (const std::string line = describe(f, plan.refresh); f.reason == Reason::InferredAmbiguous && message.find(line) == std::string::npos)

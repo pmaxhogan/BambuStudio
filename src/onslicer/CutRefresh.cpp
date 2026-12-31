@@ -156,6 +156,7 @@ Recut::Options options_of(const Policy &policy)
     // The re-cut code decides how bad something is. Here are only the answers to its questions, and what the caller sets.
     out.levels[Recut::Reason::PartMoved] = Recut::Level::Silent; // the question is asked in refresh_cuts()
     out.pair_bodies             = policy.cut_pair_bodies;
+    out.keeps_paint             = false; // refresh_cuts() refuses paint that is too deep, or drops it
     // Without an answer every doubt is a question, also when one answer is likely.
     for (const Recut::Reason reason : Doubts)
         out.levels[reason] = policy.unsure == "apply" ? Recut::Level::Warn : Recut::Level::Ask;

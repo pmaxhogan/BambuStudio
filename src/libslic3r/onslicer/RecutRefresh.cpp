@@ -1,4 +1,5 @@
 // Planning a refresh, and putting it into the model.
+#include "PaintLimits.hpp"
 #include "RecutDetail.hpp"
 
 #include "../Geometry.hpp"
@@ -105,6 +106,22 @@ struct Planner
         }
         plan.level = std::max(plan.level, level);
         plan.findings.push_back(std::move(f));
+    }
+
+    // One for each volume and not for each piece, as each copy has paint of its own.
+    void refuse_deep_paint()
+    {
+        std::map<ObjectID, const ModelVolume *> volumes;
+        for (const Live &l : live)
+            volumes.emplace(l.v->id(), l.v);
+        for (const PiecePlan &p : plan.pieces)
+            if (const auto v = volumes.find(p.volume_id); v != volumes.end() && !is_paint_within_limits(*v->second)) {
+                Finding f { Reason::PaintTooDeep, Level::Refuse, p.solid, p.op, p.output };
+                f.object_name = p.object_name;
+                f.part_name   = p.part_name;
+                plan.level    = Level::Refuse;
+                plan.findings.push_back(std::move(f));
+            }
     }
 
     // What the user sees of an output that was cut or split again: "a_A, a_B".
@@ -1336,6 +1353,8 @@ RefreshPlan plan_refresh(const Model &model, const Recipe &recipe, const std::ve
         for (int solid : entries[e].solids)
             planner.list_changed(solid);
     }
+    if (options.keeps_paint)
+        planner.refuse_deep_paint();
     if (planner.plan.solids.empty() && planner.plan.findings.empty())
         planner.find(Reason::NothingToRefresh, -1);
     return std::move(planner.plan);
@@ -1496,6 +1515,9 @@ static void apply(Model &model, Recipe &recipe, const RefreshPlan &plan, const O
             return fail(Reason::PlanOutdated);
         if (options.cancel && options.cancel())
             return fail(Reason::Canceled);
+
+        if (!is_paint_within_limits(*object.volumes[vi]))
+            return fail(Reason::PaintTooDeep);
 
         Output &out = next.journal.ops[p.op].outputs[p.output];
         Ready   r;

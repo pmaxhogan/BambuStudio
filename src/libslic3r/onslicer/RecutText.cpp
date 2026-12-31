@@ -148,6 +148,7 @@ std::string describe(const Finding &f, const RefreshPlan &plan)
     case Reason::FoundByShape: return "It has the shape of this piece, but the project does not know it as one.";
     case Reason::PieceAmbiguous: return "Several recorded pieces look like this one.";
     case Reason::PieceMissing: return "It was deleted, or it was changed and then cut again. Nothing is updated for it.";
+    case Reason::PaintTooDeep: return "The paint is too detailed to be kept on a new mesh. Remove it, then update again.";
     case Reason::PieceEmpty: return "Nothing of the new part is left on this side of the cut.";
     case Reason::PieceNotClosed: return text("The new piece is not closed. Open edges: %.0f.", f.value);
     case Reason::SectionOutline: return text("The cut face has another number of outlines or holes: %.0f before, %.0f now.", f.limit, f.value);
