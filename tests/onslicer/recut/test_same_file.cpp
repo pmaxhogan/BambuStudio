@@ -967,6 +967,39 @@ TEST_CASE("Undo of an update that left a copy gives the project of before, and t
     SECTION("another file") { update(block(37., 23.)); }
 }
 
+TEST_CASE("The bodies of one part stay at one version when one of them has a cut that cannot be repeated", "[recut][links][same_file][contour]")
+{
+    // The part is there once, as two parts with one body of its file each, as after a split that was not recorded.
+    const auto  body = [](double z) { return box({ 60., 5., 0. }, { 80., 30., z }); };
+    WithAnother p(block(40.), block(40.), part(40.));
+    p.remove('B');
+    p.remove('2');
+    ModelVolume *second = p.one->add_volume(TriangleMesh(body(20.)));
+    second->source.input_file = p.one->volumes.front()->source.input_file;
+    second->name              = "a.stl";
+    p.who[second->ensure_part_guid()] = '2';
+    json data = json::parse(p.links);
+    data["links"][0]["bind"]["guids"].push_back(second->part_guid());
+    p.links = data.dump();
+    const auto halves = p.cut(p.one, true);
+    REQUIRE(p.recorded);
+    REQUIRE(p.recipe.journal.ops.back().inputs.size() == 2);
+    // Half of the first body becomes an object of its own, and is cut by contours.
+    ModelObject *half = halves.front();
+    REQUIRE(half->volumes.size() == 2);
+    ModelObject *alone = p.model.add_object(*half);
+    alone->delete_volume(1);
+    half->delete_volume(0);
+    p.cut(alone, false, SameFile::Record::Contour);
+    REQUIRE_FALSE(p.recorded);
+    const auto           was = p.volumes();
+    const CR::LinkResult r   = p.update(block(38., 22.) + body(22.));
+    INFO("status " << int(r.status) << " " << r.code << " " << r.message);
+    CHECK(r.status == LinkStatus::Refused);
+    CHECK(r.code == CR::to_string(CR::Reason::ContourCut));
+    CHECK(p.changed(was) == "1:0/3 2:0/1");
+}
+
 TEST_CASE("Beside a cut or split that was not recorded no copy is left, and an older one that was left is named", "[recut][links][same_file][contour]")
 {
     // The notes are those of adopt_piece() and adopt_split().

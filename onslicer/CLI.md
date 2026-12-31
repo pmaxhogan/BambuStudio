@@ -151,7 +151,7 @@ other one is updated: exit 6, the file is written, and `cut-contour-cut`, `cut-s
 warning, one for each copy that stays, with its pieces in `piece` and `part`. The link gets the new mesh file. With the same file again
 the status is "unchanged", with the same warning and exit 6. This holds only when every cut and split of the copies was recorded when it
 was made. When one was read off its pieces later (`cut-inferred-cut`, `cut-inferred-split`), nothing says which pieces are of one copy,
-and the update is refused, exit 3.
+and the update is refused, exit 3. So it is when a cut part holds only some bodies of the file.
 
 ## Parts that were split (3)
 
