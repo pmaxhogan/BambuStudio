@@ -1892,6 +1892,72 @@ TEST_CASE("A copy that was never cut is updated, and the one that was cut by con
     CHECK(named(next.json) == stays);
 }
 
+TEST_CASE("Halves of an old cut stay at one version when one of them is cut by contours", "[onslicer][cuts][links][cli]")
+{
+    // A program without a record cut the part. An update read the cut off both halves, and each of them has a record of its own then:
+    // nothing says that they are of one copy.
+    const Folder folder;
+    const bool   whole = GENERATE(false, true); // with a copy that was never cut
+    INFO("with a whole copy " << whole);
+    Cut2         how;
+    how.recorded              = false;
+    how.dowel                 = false;
+    how.whole                 = whole;
+    const std::string project = make_cut_project(folder, "p.3mf", RT::bracket(), how);
+    add_link(project, File, folder.stl(File, RT::bracket(), "old"));
+    UpdateOptions options = replace(folder.stl(File, changed_part()));
+    options.policy.apply("unsure", "apply");
+    options.policy.apply("moved", "stay");
+    const Json adopted = update(project, options);
+    INFO(adopted.dump(1));
+    REQUIRE(adopted["status"] == "written");
+
+    const LoadedProject loaded(project);
+    const std::string   links = Project(project).zip().read(LinkDataEntry);
+    const TempFolder    scratch;
+    set_temporary_dir(scratch.path());
+    RT::Project app;
+    app.model = loaded.model;
+    REQUIRE(Recut::load_recipe(app.model, app.recipe) != Recut::LoadStatus::Unreadable);
+    REQUIRE(std::count_if(app.recipe.journal.ops.begin(), app.recipe.journal.ops.end(), [](const Recut::Op &op) { return std::count(op.notes.begin(), op.notes.end(), Recut::Reason::InferredCut) > 0; }) == 2);
+    app.files = { { app.recipe.journal.solids.front().file, changed_part() } };
+    ModelObject *half = nullptr;
+    for (ModelObject *object : app.model.objects)
+        if (Recut::is_recorded(app.recipe.journal, *object->volumes.front()))
+            half = object;
+    REQUIRE(half);
+    Recut::CutCall call;
+    const Vec3d    middle = half->instance_bounding_box(0, true).center();
+    call.C                = RT::plane_at(middle, RT::rotation_to(Vec3d::UnitX()));
+    call.attributes       = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower;
+    Cut             tool(half, 0, call.C, call.attributes);
+    ModelObjectPtrs pieces;
+    for (const ModelObject *piece : tool.perform_with_plane())
+        pieces.push_back(app.model.add_object(*piece));
+    call.by_contour = true;
+    call.C          = RT::plane_at(middle + Vec3d(2., 0., 0.), RT::rotation_to(Vec3d::UnitX())); // not where the pieces were made
+    REQUIRE_FALSE(Recut::record_cut(app.recipe, *half, call, pieces, app.sources_of(*half)).can_refresh);
+    app.model.delete_object(half);
+    REQUIRE(Recut::save_recipe(app.model, app.recipe).ok);
+    ZipChanges changes;
+    changes.add[LinkDataEntry] = links;
+    const std::string ready    = folder.file("again.3mf");
+    rewrite_zip(ZipReader(save(app.model, folder.file("cut.3mf"))), ready, changes);
+
+    const std::string hash = sha256(read_file(ready)), next = folder.stl(File, RT::operator+(RT::bracket(), RT::box({ 25., 8., 8. }, { 63., 18., 25. })), "third");
+    const Run         result = run({ "update", ready, "--mesh", next }, folder);
+    INFO(result.json.dump(1));
+    CHECK(result.code == 3);
+    CHECK(result.json["status"] == "refused");
+    REQUIRE(finding(result.json, "cut-contour-cut"));
+    CHECK((*finding(result.json, "cut-contour-cut"))["text"] == "This was cut by its contours, with parts moved to the other side. Such a cut cannot be repeated.");
+    CHECK(sha256(read_file(ready)) == hash);
+    const Recut::LinkResult said = update_in_app(ready, next, folder.file("app.3mf"));
+    CHECK(said.status == Recut::LinkStatus::Refused);
+    CHECK(said.code == Recut::to_string(Recut::Reason::ContourCut));
+    CHECK(changed_count(ready, folder.file("app.3mf")) == 0);
+}
+
 TEST_CASE("A whole copy counts only for the part that it is a copy of", "[onslicer][cuts][links][cli]")
 {
     // The second linked part has a copy that was cut by a plane, or only one that cannot be updated.

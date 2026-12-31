@@ -175,6 +175,19 @@ struct Planner
         }
         return {};
     }
+    // Was one of the cuts or splits that made this piece not recorded when it was made?
+    bool was_inferred(const Live &l) const
+    {
+        for (int op = l.match.op, output = l.match.output; op >= 0;) {
+            const Op &o = recipe.journal.ops[op];
+            if (std::any_of(o.notes.begin(), o.notes.end(), [](Reason r) { return r == Reason::InferredCut || r == Reason::InferredSplit; }))
+                return true;
+            const Input &in = o.inputs[o.outputs[output].input];
+            op              = in.op;
+            output          = in.output;
+        }
+        return false;
+    }
     void leave_copies(const RefreshEntry &entry);
     bool has_staying(const RefreshEntry &entry) const
     {
@@ -340,7 +353,8 @@ bool Planner::is_version(int solid, int version, const indexed_triangle_set &fil
 
 // All pieces of one part that went into its first cut belong together, as their halves have to fit. When one of them comes from a cut
 // that cannot be repeated, all of them stay as they are and are named, and the other copies of the part are updated. Without another
-// copy, cut or whole, nothing changes here, and the plan is refused.
+// copy, cut or whole, nothing changes here, and the plan is refused. So it is, too, when a cut or split of any of them was read off its
+// pieces: each piece got a record of its own then, and nothing says which of them are of one copy.
 void Planner::leave_copies(const RefreshEntry &entry)
 {
     const Journal &journal = recipe.journal;
@@ -360,6 +374,8 @@ void Planner::leave_copies(const RefreshEntry &entry)
         if (is_mine(l)) {
             if (l.match.how == Match::How::Ambiguous)
                 return; // nobody can say which copy it is of
+            if (was_inferred(l))
+                return;
             if (const std::optional<Reason> why = not_repeatable(l))
                 copies.try_emplace(copy_of(l), Stays { *why, { l.match.op, l.match.output }, {} });
         }

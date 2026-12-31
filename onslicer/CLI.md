@@ -149,7 +149,9 @@ A project can have several copies of one part, each with cuts of its own. When a
 another copy, one that was cut in a way that can or one that was never cut, the first one stays as it is with all its pieces, and the
 other one is updated: exit 6, the file is written, and `cut-contour-cut`, `cut-self-check-failed` or `cut-anchor-not-supported` is a
 warning, one for each copy that stays, with its pieces in `piece` and `part`. The link gets the new mesh file. With the same file again
-the status is "unchanged", with the same warning and exit 6.
+the status is "unchanged", with the same warning and exit 6. This holds only when every cut and split of the copies was recorded when it
+was made. When one was read off its pieces later (`cut-inferred-cut`, `cut-inferred-split`), nothing says which pieces are of one copy,
+and the update is refused, exit 3.
 
 ## Parts that were split (3)
 
