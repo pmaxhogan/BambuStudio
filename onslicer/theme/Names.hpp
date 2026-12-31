@@ -45,8 +45,8 @@ std::vector<std::string> keys_of(const std::string &names_file, const std::strin
 std::string rename_keys(const std::string &text, const std::vector<std::string> &keys);
 
 // Wraps the C++ code that names.txt lists for a file in ::Onslicer::ours() (Ours.hpp), without moving a line. An entry is
-// "<count> <what>". What in quotes is a text: the _L() and _u8L() calls that start with it are wrapped. Otherwise it is an
-// expression. Comments do not count. Throws std::runtime_error if it is not there exactly <count> times: a change of
+// "<count> <what>". What in quotes is a text: the _L() and _u8L() calls that start with it are wrapped. = and a whole literal
+// in quotes is a literal that is not translated, where it is assigned. Otherwise it is an expression. Comments do not count. Throws std::runtime_error if it is not there exactly <count> times: a change of
 // upstream has to be looked at, also one that adds a place.
 std::string wrap_texts(const std::string &code, const std::vector<std::string> &entries);
 

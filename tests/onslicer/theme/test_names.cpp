@@ -65,6 +65,10 @@ TEST_CASE("Listed calls in C++ code are wrapped, and nothing else", "[names]")
     CHECK_THROWS_WITH(wrap_texts(code, { "1 \"gone\"" }), Catch::Contains("gone"));
     CHECK_THROWS_AS(wrap_texts("L(\"x\")", { "1 \"x\"" }), std::runtime_error);
     CHECK_THROWS_AS(wrap_texts("_L(\"x\" MACRO)", { "1 \"x\"" }), std::runtime_error);
+    // A literal that is not translated: the one that is assigned, not the one in a call.
+    CHECK(wrap_texts("a = _L(\"x y\"); b =\n  \"x y\"; // = \"x y\"\n", { "1 = \"x y\"" }) ==
+          "a = _L(\"x y\"); b =\n  ::Onslicer::ours(\"x y\"); // = \"x y\"\n");
+    CHECK_THROWS_WITH(wrap_texts("f(\"x\")", { "1 = \"x\"" }), Catch::Contains("0 times"));
 
     // Comments do not count, and the number of places is part of the entry.
     const std::string more = "// wxString(NAME)\n/* wxString(NAME) */ f('\"', 1'0, wxString(NAME)); // \"wxString(NAME)\n";
