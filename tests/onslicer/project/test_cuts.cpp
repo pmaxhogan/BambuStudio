@@ -1990,6 +1990,66 @@ TEST_CASE("Halves of an old cut stay at one version when one of them is cut by c
     CHECK(changed_count(ready, folder.file("app.3mf")) == 0);
 }
 
+TEST_CASE("With the same file again no piece of an old copy changes beside a cut that was not recorded, in the tool and in the app", "[onslicer][cuts][links][cli]")
+{
+    // One copy cut by a plane, and one with a half that was cut again by contours. An update leaves the second one.
+    const Folder      folder;
+    const std::string project = make_copies(folder, "p.3mf", "ph"), after = folder.stl(File, changed_part());
+    REQUIRE(run({ "update", project, "--mesh", after }, folder).json["status"] == "written");
+
+    // Then a third copy comes in, made from the file of today. The note is the one of a cut that was read off its pieces.
+    const std::string   links = Project(project).zip().read(LinkDataEntry);
+    LoadedProject       loaded(project);
+    const TempFolder    scratch;
+    set_temporary_dir(scratch.path());
+    RT::Project app;
+    REQUIRE(Recut::load_recipe(loaded.model, app.recipe) == Recut::LoadStatus::Loaded);
+    app.model = loaded.model;
+    REQUIRE(app.recipe.journal.solids.size() == 1);
+    ModelObject *third = app.import(app.recipe.journal.solids.front().file, { changed_part() });
+    app.files          = { { app.recipe.journal.solids.front().file, changed_part() } };
+    third->volumes.front()->name = third->volumes.front()->source.input_file = File;
+    third->volumes.front()->ensure_part_guid();
+    third->instances.front()->set_offset(Vec3d(50., 150., 30.));
+    Recut::CutCall call;
+    call.C          = RT::plane_at(Vec3d(42., 25., 6.), RT::rotation_to(Vec3d::UnitX()));
+    call.attributes = RT::Attrs(RT::Attr::KeepUpper) | RT::Attr::KeepLower;
+    int op          = -1;
+    REQUIRE(app.cut(third, call, op).size() == 2);
+    REQUIRE(app.recorded.can_refresh);
+    REQUIRE(app.recipe.journal.solids.size() == 1);
+    app.recipe.journal.ops.back().notes.push_back(Recut::Reason::InferredCut);
+    REQUIRE(Recut::save_recipe(app.model, app.recipe).ok);
+    ZipChanges changes;
+    changes.add[LinkDataEntry] = links;
+    const std::string ready    = folder.file("again.3mf"), before = folder.file("before.3mf");
+    rewrite_zip(ZipReader(save(app.model, folder.file("three.3mf"))), ready, changes);
+    write_file(before, read_file(ready));
+    REQUIRE(volumes_of(ready).size() == 7);
+
+    const Run same = run({ "update", ready, "--mesh", after }, folder);
+    INFO(same.json.dump(1));
+    // Refused, as the pieces that have the shape already are in no plan. The app says that the part is up to date.
+    // cut-part is the wrong text for those pieces, which are up to date. It is the same at 650a3c346.
+    CHECK(same.code == 3);
+    CHECK(same.json["status"] == "refused");
+    CHECK(finding(same.json, "cut-part"));
+    std::set<std::string> named;
+    for (const Json &f : same.json["findings"])
+        if (f["code"] == "cut-contour-cut") {
+            CHECK(f["level"] == "warn");
+            CHECK(f["text"].get<std::string>().find("This copy stays as it is: ") == 0);
+            named.insert(f.value("part", f["piece"].get<std::string>()));
+        }
+    CHECK(named == std::set<std::string>{ File + "_A", File + "_B_A", File + "_B_B" });
+    CHECK(sha256(read_file(ready)) == sha256(read_file(before)));
+    const Recut::LinkResult said = update_in_app(before, after, folder.file("app.3mf"));
+    INFO(said.message);
+    CHECK(said.status == Recut::LinkStatus::Unchanged);
+    CHECK(std::count_if(said.warnings.begin(), said.warnings.end(), [](const std::string &w) { return w.find("This copy stays as it is: ") != std::string::npos; }) == 3);
+    CHECK(changed_count(before, folder.file("app.3mf")) == 0);
+}
+
 TEST_CASE("A whole copy counts only for the part that it is a copy of", "[onslicer][cuts][links][cli]")
 {
     // The second linked part has a copy that was cut by a plane, or only one that cannot be updated.
