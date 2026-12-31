@@ -383,6 +383,11 @@ ShellLinks link_shells(const std::vector<indexed_triangle_set> &old_shells, cons
                 link(e.i, e.j);
             }
     }
+    out.slid.assign(old.size(), 0);
+    for (size_t i = 0; i < old.size(); ++i)
+        if (out.now[i].size() == 1 && out.moved[i] == Vec3d::Zero())
+            if (const size_t j = size_t(out.now[i].front()); same(i, j))
+                out.slid[i] = !close_abs(old[i].box.center(), now[j].box.center(), Options().moved_distance);
     return out;
 }
 

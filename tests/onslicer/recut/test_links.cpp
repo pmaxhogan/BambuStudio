@@ -4136,6 +4136,36 @@ TEST_CASE("A piece of a newer version loses paint when the part goes back to whe
     CHECK(about_paint(r[0]) == may_be_missing(back == 0. ? "newer" : "newer, copy"));
 }
 
+TEST_CASE("A body of a split that slid a short way loses paint, and the user is told", "[recut][links][paint][moved][split]")
+{
+    // Most of its surface still lies on the old place, so it is taken as one that is where it was. It goes along on the plate.
+    const double by     = GENERATE(7., 0.);
+    const bool   edited = GENERATE(false, true), objects = GENERATE(false, true); // the other body; each body is an object of its own
+    INFO("by " << by << ", the other body is edited " << edited << ", objects " << objects);
+    const auto   shape  = [](double x, double y) { return box({ 0., 0., 0. }, { 80., y, 40. }) + box({ 100. + x, 0., 0. }, { 140. + x, 20., 20. }); };
+    Linked       p;
+    ModelObject *object = p.add("l_a", "a.stl", shape(0., 80.));
+    REQUIRE(p.project.split(object).size() == 2);
+    if (objects)
+        REQUIRE(p.project.split_to_objects(object).size() == 2);
+    ModelVolume *v = nullptr;
+    for (ModelObject *o : p.project.model.objects)
+        for (ModelVolume *w : o->volumes) {
+            paint_all(*w);
+            if (w->mesh().bounding_box().size().x() < 60.)
+                v = w;
+        }
+    REQUIRE(v != nullptr);
+    v->name = v->get_object()->name = "small";
+    const Transform3d was = v->get_matrix();
+    const auto        r   = p.run({ p.update("l_a", "a.stl", shape(by, edited ? 81. : 80.)) }, { WhenMoved::Stay, WhenUnsure::Apply });
+    INFO(r[0].message);
+    REQUIRE(r[0].status == (by == 0. && !edited ? LinkStatus::Unchanged : LinkStatus::Updated));
+    CHECK((painted_share(*v) < 0.75) == (by != 0.));
+    CHECK(about_paint(r[0]) == (by != 0. ? may_be_missing("small") : ""));
+    CHECK((v->get_matrix().translation() - was.translation()).norm() == Approx(by).margin(1e-4));
+}
+
 TEST_CASE("Only some older versions are compared for the warning about paint, and for the others it comes without that", "[recut][links][paint][moved][copies][count]")
 {
     // Nothing moves here, so what is compared has no warning. Each copy is painted and shows a version of its own.
