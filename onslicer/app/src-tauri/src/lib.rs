@@ -1,3 +1,8 @@
+#![deny(clippy::print_stderr)]
+
+#[macro_use]
+mod plain_log;
+
 mod auth;
 mod bridge;
 #[cfg(test)]
@@ -67,10 +72,11 @@ fn embedded_mode() -> Result<Option<embedded::Embedded>, String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    plain_log::mask_panics();
     let embedded = match embedded_mode() {
         Ok(embedded) => embedded,
         Err(e) => {
-            eprintln!("onslicer: {e}");
+            say!("onslicer: {e}");
             std::process::exit(2);
         }
     };
@@ -152,7 +158,7 @@ pub fn run() {
             let private = data::app_data_dir(app.handle())
                 .and_then(|dir| files::private_dir(&dir).map_err(|e| e.to_string()));
             if let Err(e) = private {
-                eprintln!("cannot protect the app data folder: {e}");
+                say!("cannot protect the app data folder: {e}");
             }
             if selftest::requested() {
                 // Headless: no main window. A WAF check may still open

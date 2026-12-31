@@ -394,7 +394,7 @@ pub async fn send_to_project(
             let written = project::create(tool, &library, name, template, &parts, layout).await?;
             if let Some(path) = &written.path {
                 if let Err(e) = library::know(&app, path).await {
-                    eprintln!("a new project counts as somebody else's: {e}");
+                    say!("a new project counts as somebody else's: {e}");
                 }
             }
             written
@@ -562,7 +562,7 @@ pub async fn untrack_export(app: AppHandle, key: String) -> Result<(), String> {
 pub async fn open_exports(app: AppHandle) -> Result<(), String> {
     let dir = data::exports_dir(&app)?;
     let program = if cfg!(windows) { "explorer" } else { "open" };
-    std::process::Command::new(program)
+    crate::plain_log::quiet(program)
         .arg(&dir)
         .spawn()
         .map(|_| ())
