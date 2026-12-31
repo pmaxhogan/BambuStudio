@@ -3913,6 +3913,101 @@ TEST_CASE("After a move in the file the user is told that paint may be missing, 
         CHECK(after.painted == Approx(still.painted).margin(0.005)); // where paint ends a triangle is split down to a part of a millimeter
 }
 
+TEST_CASE("Paint stays on a body of a split that did not move, whatever another body of its file did", "[recut][links][paint][moved]")
+{
+    const WhenMoved answer = GENERATE(WhenMoved::Stay, WhenMoved::Follow);
+    INFO("stays " << (answer == WhenMoved::Stay));
+    const auto   shape  = [](double by) { return box({ 0., 0., by }, { 40., 40., 20. + by }) + box({ 60., 0., 8. }, { 70., 10., 18. }); };
+    Linked       p;
+    ModelObject *object = p.add("l_a", "a.stl", shape(0.));
+    REQUIRE(p.project.split(object).size() == 2);
+    const std::vector<ModelObject *> made = p.project.split_to_objects(object);
+    REQUIRE(made.size() == 2);
+    const size_t small = made[0]->volumes[0]->mesh().bounding_box().size().x() < 20. ? 0 : 1;
+    ModelVolume &v     = *made[small]->volumes[0];
+    CR::CutCall  call;
+    const Vec3d  on_plate = made[1 - small]->instances.front()->get_offset(); // a plane is told without it
+    call.C          = plane_at(Vec3d(20. - on_plate.x(), 20. - on_plate.y(), 10.), rotation_to(Vec3d::UnitX()));
+    call.attributes = Attrs(Attr::KeepUpper) | Attr::KeepLower;
+    int op          = -1;
+    REQUIRE(p.project.cut(made[1 - small], call, op).size() == 2);
+    REQUIRE(p.project.recorded.can_refresh);
+    paint_all(v);
+    const auto r = p.run({ p.update("l_a", "a.stl", shape(5.)) }, { answer, WhenUnsure::Apply });
+    INFO(r[0].message);
+    REQUIRE(r[0].status == LinkStatus::Updated);
+    CHECK(area_of(v.mesh().its) == Approx(600.));
+    CHECK(area_of(v.supported_facets.get_facets(v, EnforcerBlockerType::ENFORCER)) == Approx(600.));
+}
+
+TEST_CASE("Paint stays on both sides of a cut plate that got thicker on both sides", "[recut][links][paint][moved]")
+{
+    const auto   plate  = [](double more) { return box({ 0., 0., -more }, { 100., 100., 2. + more }); };
+    Linked       p;
+    const auto   pieces = p.cut(p.add("l_a", "a.stl", plate(0.)), 50.);
+    REQUIRE(pieces.size() == 2);
+    // The area of the large face that looks up, or down.
+    const auto   large  = [](const indexed_triangle_set &its, int side) {
+        double out = 0.;
+        for (const stl_triangle_vertex_indices &t : its.indices)
+            out += std::max(0., side * 0.5 * double((its.vertices[t[1]] - its.vertices[t[0]]).cross(its.vertices[t[2]] - its.vertices[t[0]]).z()));
+        return out;
+    };
+    for (ModelObject *o : pieces) {
+        ModelVolume &               v   = *o->volumes[0];
+        const indexed_triangle_set &its = v.mesh().its;
+        for (size_t f = 0; f < its.indices.size(); ++f)
+            if (const auto &t = its.indices[f]; its.vertices[t[0]].z() == its.vertices[t[1]].z() && its.vertices[t[0]].z() == its.vertices[t[2]].z())
+                v.supported_facets.set_triangle_from_string(int(f), "4");
+        REQUIRE(area_of(v.supported_facets.get_facets(v, EnforcerBlockerType::ENFORCER)) == Approx(10000.));
+    }
+    const auto r = p.run({ p.update("l_a", "a.stl", plate(1.)) }, { WhenMoved::Stay, WhenUnsure::Apply });
+    INFO(r[0].message);
+    REQUIRE(r[0].status == LinkStatus::Updated);
+    for (const ModelObject *o : pieces)
+        for (const int side : { -1, 1 }) {
+            const ModelVolume &v = *o->volumes[0];
+            INFO(o->name << (side > 0 ? " above" : " below"));
+            CHECK(v.mesh().bounding_box().size().z() == Approx(4.));
+            CHECK(large(v.supported_facets.get_facets(v, EnforcerBlockerType::ENFORCER), side) == Approx(5000.).epsilon(0.002));
+        }
+}
+
+TEST_CASE("Of an update that was not done nobody is told that paint may be missing", "[recut][links][paint][moved][store]")
+{
+    const std::string why   = GENERATE(as<std::string> {}, "", "asked", "left as it is", "refused", "record full", "not stored", "links full");
+    const std::string name  = GENERATE(as<std::string> {}, "a", "b"); // in one piece, and cut
+    INFO(name << ": " << why);
+    if (name == "a" && (why == "record full" || why == "not stored" || why == "left as it is"))
+        return; // a part in one piece needs no record, and nobody is asked about its shape
+    Stored            s;
+    Model &           model  = s.p.project.model;
+    CR::Recipe &      recipe = s.p.project.recipe;
+    REQUIRE(model.objects.size() == 3); // a.stl, and the two pieces of b.stl
+    ModelVolume *     v      = model.objects[name == "a" ? 0 : 1]->volumes[0];
+    paint_all(*v);
+    if (why == "refused")
+        v->seam_facets.set_triangle_from_string(0, std::string(66, '4') + std::string(65, '1'));
+    if (why == "record full")
+        almost_full(recipe.journal, 300);
+    s.store();
+    if (why == "links full")
+        s.p.links = filled(json::parse(s.p.links), 100);
+    const CR::UpdateAnswers answers { why == "asked" ? WhenMoved::Ask : WhenMoved::Stay, why == "left as it is" ? WhenUnsure::Skip : WhenUnsure::Apply };
+    // Another part is a question, and one that grew and moved is none.
+    const auto shape = why == "left as it is" ? moved(box({ 0., 0., 0. }, { 90., 12., 70. }), Vec3d(0., 0., 5.)) : moved(block(44.), Vec3d(0., 0., 5.));
+    auto       plans = CR::plan_links(model, recipe, s.p.links, { { "l_" + name, s.write(name, shape), "" } }, answers, [](const std::string &path) { return CR::read_source(path); }, s.aux);
+    std::optional<NoNewRecord> blocked;
+    if (why == "not stored")
+        blocked.emplace(s.aux, plans);
+    std::set<ObjectID> changed;
+    const auto         r = CR::apply_links(model, recipe, s.p.links, std::move(plans), changed, s.aux);
+    INFO(r[0].message);
+    CHECK(r[0].status == (why.empty() ? LinkStatus::Updated : why == "asked" ? LinkStatus::NeedsDecision : why == "left as it is" ? LinkStatus::Declined : why == "refused" ? LinkStatus::Refused : LinkStatus::Failed));
+    CHECK(changed.empty() == !why.empty());
+    CHECK(std::count_if(r[0].warnings.begin(), r[0].warnings.end(), [](const std::string &w) { return w.find("Paint may be missing on ") == 0; }) == (why.empty() ? 1 : 0));
+}
+
 TEST_CASE("Pieces of the linked part in a cut that cannot be repeated stop the update, or stay and are named, which was a refusal before", "[recut][links][names][not_this][contour]")
 {
     // The linked part is there twice. One is cut by a plane. The other one is in an object with a part that is another one,
