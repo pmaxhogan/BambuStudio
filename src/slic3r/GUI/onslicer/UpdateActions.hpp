@@ -20,6 +20,9 @@ wxString policy_note();
 // The web page with the fork's releases.
 const char *release_page();
 
+// The web page where a fault of the fork is reported.
+const char *issues_page();
+
 }}} // namespace Slic3r::GUI::Onslicer
 
 #endif // slic3r_GUI_onslicer_UpdateActions_hpp_

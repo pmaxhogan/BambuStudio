@@ -3,7 +3,9 @@
 # have no line here. A line that no longer finds its text fails the build.
 #
 # A page: "<path>: <text key>". A C++ file: "<path>: <count> <the first literal of a _L() or _u8L() call>", or
-# "<path>: <count> <an expression>", where <count> is how often that stands in the code (see wrap_texts in Names.hpp).
+# "<path>: <count> <an expression>", or
+# "<path>: <count> = <a whole literal that is assigned>", where <count> is how often that stands in the code (see
+# wrap_texts in Names.hpp).
 
 # The setup wizard: the welcome page
 resources/web/data/text.js: t1
@@ -23,7 +25,9 @@ src/slic3r/GUI/Preferences.cpp: 1 "If enabled, sets Bambu Studio as default appl
 src/slic3r/GUI/Preferences.cpp: 1 "Associate .step/.stp files to Bambu Studio"
 src/slic3r/GUI/Preferences.cpp: 1 "If enabled, sets Bambu Studio as default application to open .step files"
 src/slic3r/GUI/WipeTowerDialog.cpp: 1 "Studio would re-calculate your flushing volumes everytime the filaments color changed or filaments changed. You could disable the auto-calculate in Bambu Studio > Preferences"
+src/slic3r/GUI/WipeTowerDialog.cpp: 1 = "Studio would re-calculate your flushing volumes everytime the filaments color changed or filaments changed. You could disable the auto-calculate in Bambu Studio > Preferences"
 src/slic3r/GUI/ReleaseNote.cpp: 1 "1. Please confirm Bambu Studio and your printer are in the same LAN."
+src/slic3r/GUI/ReleaseNote.cpp: 1 "Click OK to update the Network plug-in when Bambu Studio launches next time."
 src/slic3r/GUI/SendToPrinter.cpp: 1 "The printer is required to be in the same LAN as Bambu Studio."
 src/slic3r/GUI/BindDialog.cpp: 1 "Login failed. Please check the following items:\n"
 src/slic3r/GUI/Plater.cpp: 1 "Bambu Studio does not support sending .gcode files to print directly. You can send it to the printer and then start printing from the printer."
@@ -49,3 +53,7 @@ src/slic3r/GUI/GUI_App.cpp: 1 wxString(SLIC3R_APP_NAME)
 src/slic3r/GUI/AMSSetting.cpp: 3 SLIC3R_APP_NAME + _L("Info")
 src/slic3r/GUI/AMSMaterialsSetting.cpp: 1 SLIC3R_APP_NAME + _L("Info")
 src/slic3r/GUI/PhysicalPrinterDialog.cpp: 1 SLIC3R_APP_NAME
+
+# The hints (their texts come from resources/data/hints.ini) and the tooltip of the Helio access token
+src/slic3r/GUI/HintNotification.cpp: 1 _utf8(fulltext)
+src/slic3r/GUI/HelioReleaseNote.cpp: 1 "Personal Access Token (PAT)\n\nA secure credential that verifies your identity with Helio services. "

@@ -17,6 +17,7 @@ inline constexpr const char *THEIR_NAMES[] = {
     "Bambu Studio", "BambuStudio", "Studio Bambu",
     "Bambu St\xC3\xBA" "di\xC3\xB3",                                      // Hungarian, both letters with an accent
     "Bambu Studi\xC3\xB3",                                                // Hungarian, one
+    "Bambu Studiu",                                                       // Czech, in "in ..."
     "Bambu St\xC3\xBC" "dyo",                                              // Turkish
     "Bambu Est\xC3\xBA" "dio",                                             // Portuguese of Brazil
     "\xEB\xB1\x80\xEB\xB6\x80 \xEC\x8A\xA4\xED\x8A\x9C\xEB\x94\x94\xEC\x98\xA4", // Korean
@@ -44,8 +45,8 @@ std::vector<std::string> keys_of(const std::string &names_file, const std::strin
 std::string rename_keys(const std::string &text, const std::vector<std::string> &keys);
 
 // Wraps the C++ code that names.txt lists for a file in ::Onslicer::ours() (Ours.hpp), without moving a line. An entry is
-// "<count> <what>". What in quotes is a text: the _L() and _u8L() calls that start with it are wrapped. Otherwise it is an
-// expression. Comments do not count. Throws std::runtime_error if it is not there exactly <count> times: a change of
+// "<count> <what>". What in quotes is a text: the _L() and _u8L() calls that start with it are wrapped. = and a whole literal
+// in quotes is a literal that is not translated, where it is assigned. Otherwise it is an expression. Comments do not count. Throws std::runtime_error if it is not there exactly <count> times: a change of
 // upstream has to be looked at, also one that adds a place.
 std::string wrap_texts(const std::string &code, const std::vector<std::string> &entries);
 

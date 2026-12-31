@@ -115,8 +115,11 @@ std::string wrap_texts(const std::string &code, const std::vector<std::string> &
         if (space == 0 || space == std::string::npos || line.find_first_not_of("0123456789") != space)
             throw std::runtime_error("no number in front: " + line);
         const size_t      count = std::stoul(line.substr(0, space));
-        const std::string entry = line.substr(space + 1);
-        const bool        text  = !entry.empty() && entry.front() == '"';
+        std::string       entry    = line.substr(space + 1);
+        const bool        assigned = entry.rfind("= \"", 0) == 0;
+        if (assigned)
+            entry.erase(0, 2);
+        const bool        text = !assigned && !entry.empty() && entry.front() == '"';
         std::vector<bool> skip  = not_code(out);
         size_t            found = 0;
         for (size_t at = out.find(entry); at != std::string::npos; at = out.find(entry, at)) {
@@ -125,6 +128,15 @@ std::string wrap_texts(const std::string &code, const std::vector<std::string> &
                 continue;
             }
             size_t begin = at, end = at + entry.size();
+            if (assigned) {
+                size_t sign = at;
+                while (sign > 0 && std::isspace(static_cast<unsigned char>(out[sign - 1])))
+                    --sign;
+                if (sign == 0 || out[sign - 1] != '=') {
+                    at += entry.size();
+                    continue;
+                }
+            }
             if (text) {
                 // Back to "_L(" or "_u8L(".
                 size_t open = at;
