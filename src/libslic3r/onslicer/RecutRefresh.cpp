@@ -176,6 +176,10 @@ struct Planner
         return {};
     }
     void leave_copies(const RefreshEntry &entry);
+    bool has_staying(const RefreshEntry &entry) const
+    {
+        return std::any_of(staying.begin(), staying.end(), [&](const Live &l) { return entry.solids.count(root_solid(recipe.journal, l.match.op, l.match.output)) > 0; });
+    }
     bool is_version(int solid, int version, const indexed_triangle_set &file, const std::string &file_id) const;
     bool has_live(int solid) const
     {
@@ -336,7 +340,7 @@ bool Planner::is_version(int solid, int version, const indexed_triangle_set &fil
 
 // All pieces of one part that went into its first cut belong together, as their halves have to fit. When one of them comes from a cut
 // that cannot be repeated, all of them stay as they are and are named, and the other copies of the part are updated. Without another
-// copy nothing changes here, and the plan is refused.
+// copy, cut or whole, nothing changes here, and the plan is refused.
 void Planner::leave_copies(const RefreshEntry &entry)
 {
     const Journal &journal = recipe.journal;
@@ -360,7 +364,7 @@ void Planner::leave_copies(const RefreshEntry &entry)
                 copies.try_emplace(copy_of(l), Stays { *why, { l.match.op, l.match.output }, {} });
         }
     const auto stays = [&](const Live &l) { return is_mine(l) && copies.count(copy_of(l)) > 0; };
-    if (copies.empty() || std::none_of(live.begin(), live.end(), [&](const Live &l) { return is_mine(l) && !stays(l); }))
+    if (copies.empty() || (!entry.whole_copy && std::none_of(live.begin(), live.end(), [&](const Live &l) { return is_mine(l) && !stays(l); })))
         return;
     const auto first = std::stable_partition(live.begin(), live.end(), [&](const Live &l) { return !stays(l); });
     staying.insert(staying.end(), first, live.end());
@@ -1482,7 +1486,7 @@ RefreshPlan plan_refresh(const Model &model, const Recipe &recipe, const std::ve
     for (size_t e = 0; e < entries.size(); ++e) {
         std::vector<int> solids;
         std::copy_if(entries[e].solids.begin(), entries[e].solids.end(), std::back_inserter(solids), [&planner](int solid) { return planner.has_live(solid); });
-        if (solids.empty())
+        if (solids.empty() && !planner.has_staying(entries[e]))
             planner.plan.without_piece.push_back(e);
         for (int solid : entries[e].solids)
             if (!planner.has_live(solid))
@@ -1499,7 +1503,7 @@ RefreshPlan plan_refresh(const Model &model, const Recipe &recipe, const std::ve
     }
     if (options.keeps_paint)
         planner.refuse_deep_paint();
-    if (planner.plan.solids.empty() && planner.plan.findings.empty())
+    if (planner.plan.solids.empty() && planner.plan.findings.empty() && planner.plan.staying.empty())
         planner.find(Reason::NothingToRefresh, -1);
     return std::move(planner.plan);
 }
