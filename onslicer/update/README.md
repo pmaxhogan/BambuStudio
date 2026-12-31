@@ -15,11 +15,14 @@ The old version stays in `new` until two sessions of the new one have lasted 90 
 update, that version moves to `old`. If the update is then not installed, the next session of any build but the new one
 that lasts 90 seconds with no other window open, or the next update from such a build, puts it back. If it is installed,
 the first session of the new build that lasts as long removes it. When two starts ended earlier, and the user had not
-quit in the normal way, the next start offers to go back to the old version.
+quit in the normal way, the next start offers to go back to the old version. Each build has its own count: when the user
+puts another build in place by hand while a version is kept, that build begins at 0, for the offer and for the two
+sessions.
 
 A new version that was started for the check and is then not used stays in `next`, up to the size of one unpacked app.
 It is removed by the next clean-up, a minute after its last program ended at the earliest, or by the next update, which
-waits for the rest of that minute. The user can stop that wait. After an update that the helper did not install, the
+waits for the rest of that minute. The user can stop that wait. After an update that the helper did not install, and
+after a way back, the
 next one waits up to a minute, too. Each session cleans up once, 90 seconds after its start or later: not while an
 update is offered or prepared, while another window is open, or while a program from the folder runs. What is tried
 after that stays until the clean-up of a later session or the next update.
@@ -70,13 +73,15 @@ An installed version checks the next one, and a later release cannot repair it f
   Versions from before the one that reads the file know the build only from this answer, and do not tell the three
   apart.
 - In `.onslicer-update`: `started` has the build number of the version that is up. `result.txt` is one line, `updated`
-  or `failed: <reason>`. `previous.txt` has three numbers: the build that is kept, starts that ended early, sessions
-  that lasted. The kept version is the only folder in `new`. When the helper does not install an update after the app
+  or `failed: <reason>`. `previous.txt` has four numbers: the build that is kept, starts that ended early, sessions
+  that lasted, and the build whose starts and sessions these are, or 0 before its first one.
+  The kept version is the only folder in `new`. When the helper does not install an update after the app
   has quit, that folder is the version that was not installed, until the kept one is put back or, without one, until the
   folder is removed. `old` has the version that was kept before. `old.txt` has the first line of `previous.txt` as it
   was, and in its second line the build that was to be installed: while any other build runs, the update counts as not
   installed. `tried.txt` in `next` is one line, `begun <time>` or `ended <time>`, in seconds since 1970. `begun` is
-  written when the check begins, and in place of `ended` when the app sees that a program still runs there; `ended` when
+  written when the check begins, when the app quits for the way back,
+  and in place of `ended` when the app sees that a program still runs there; `ended` when
   its programs were seen to have ended, and when the app reads that an update was not installed and nothing runs there
   any more. After `begun` the minute begins when the app next looks and nothing runs there. `app.txt` has the name of
   the app's folder. Another copy of the app next to it does not touch any of this and does not update itself as long as
@@ -120,6 +125,8 @@ changes anything of a printer. `onslicer-updater --version` prints its version a
   computer.
 - When an update was not installed, and the user puts the same build in place by hand before the kept version was put
   back, that counts as an update that worked, and the version in `old` is removed.
+- When the disk takes no mark, for example because it is full, an update right after a way back does not wait for the
+  minute.
 - A version that comes up once and later always ends before its main window cannot offer the way back. The old version is
   then still in `.onslicer-update/new`.
 - The folder `.onslicer-update` knows its app by name. When the user renames the app before the new version has lasted
