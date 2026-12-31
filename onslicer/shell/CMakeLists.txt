@@ -8,6 +8,8 @@ add_library(onslicer_shell STATIC
     ClientChoice.hpp
     EngineHost.cpp
     EngineHost.hpp
+    FileTypes.cpp
+    FileTypes.hpp
     FreePlace.cpp
     FreePlace.hpp
     LinkFile.cpp

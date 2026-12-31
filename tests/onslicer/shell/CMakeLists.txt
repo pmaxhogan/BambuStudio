@@ -5,6 +5,7 @@ add_executable(onslicer_shell_tests
     test_native_dialog.cpp
     test_plain_log.cpp
     test_engine_host.cpp
+    test_file_types.cpp
     test_free_place.cpp
     test_link_file.cpp
     test_settings_folder.cpp
