@@ -1753,6 +1753,22 @@ std::map<std::string, double> volumes_of(const std::string &project)
             out[v->part_guid()] = std::abs(fingerprint(v->mesh().its).volume);
     return out;
 }
+// The guid of a part that is there and came from a cut by contours of this file.
+std::string contour_piece(const std::string &path, const std::string &file)
+{
+    const Project         project(path);
+    std::set<std::string> there;
+    for (const Object &o : project.objects())
+        for (const Part &part : o.parts)
+            there.insert(part.uuid);
+    const std::optional<Recut::Journal> journal = Recut::from_json(project.metadata(Recut::MetadataKey));
+    REQUIRE(journal);
+    for (size_t op = 0; op < journal->ops.size(); ++op)
+        for (size_t i = 0; i < journal->ops[op].outputs.size(); ++i)
+            if (const std::string &guid = journal->ops[op].outputs[i].guid; journal->ops[op].mode == Recut::Mode::Unsupported && there.count(guid) > 0 && journal->solids[size_t(Recut::root_solid(*journal, int(op), int(i)))].file == file)
+                return guid;
+    throw Error("no piece of a cut by contours");
+}
 size_t changed_count(const std::string &before, const std::string &after)
 {
     size_t     out = 0;
@@ -1771,9 +1787,7 @@ TEST_CASE("A copy with a cut that cannot be repeated stays and is named, and the
     const bool        by_guid = GENERATE(false, true); // of a piece of the copy that stays
     const std::string project = make_copies(folder, "p.3mf", "pc"), before = folder.file("before.3mf"), after = folder.stl(File, changed_part());
     write_file(before, read_file(project));
-    std::string piece;
-    for (const auto &[guid, file] : read_cut_record(Project(project)).file_of_guid)
-        piece = guid;
+    const std::string piece = contour_piece(project, File);
     const std::vector<std::string> call = by_guid ? std::vector<std::string>{ "update", project, "--part", "guid:" + piece + "=" + after } : std::vector<std::string>{ "update", project, "--mesh", after };
     const Run         first = run(call, folder);
     INFO(first.json.dump(1));
@@ -1891,12 +1905,7 @@ TEST_CASE("A whole copy counts only for the part that it is a copy of", "[onslic
     CHECK((sha256(read_file(project)) == hash) == !possible);
     // A call that names only the copy with that cut updates nothing.
     if (possible) {
-        std::string piece;
-        const Project now(project);
-        for (const auto &[guid, file] : read_cut_record(now).file_of_guid)
-            if (file == File)
-                piece = guid;
-        const Run alone = run({ "update", project, "--part", "guid:" + piece + "=" + folder.stl(File, RT::operator+(RT::bracket(), RT::box({ 55., 8., 8. }, { 63., 18., 25. })), "third") }, folder);
+        const Run alone = run({ "update", project, "--part", "guid:" + contour_piece(project, File) + "=" + folder.stl(File, RT::operator+(RT::bracket(), RT::box({ 55., 8., 8. }, { 63., 18., 25. })), "third") }, folder);
         INFO(alone.json.dump(1));
         CHECK(alone.code == 3);
         CHECK(finding(alone.json, "cut-contour-cut"));
