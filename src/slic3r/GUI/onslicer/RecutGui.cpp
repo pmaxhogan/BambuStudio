@@ -776,6 +776,7 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
     });
     std::vector<Recut::RefreshEntry> files;
     Recut::UsedFiles                 paths;
+    std::map<std::pair<std::string, std::string>, int> parts; // RefreshEntry::part, by link and path
     // Two recorded parts can have files of one name. When nothing tells whether it is one file, the user does.
     std::vector<Recut::ReloadFile>   sources;
     std::vector<std::set<int>>       same_file;       // what the user said Yes to
@@ -819,6 +820,8 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
             return true;
         }
         files.push_back({ std::move(*mesh), { solids.begin(), solids.end() }, Recut::has_whole_copy(recipe.journal, selected, path) });
+        if (!source.link.empty())
+            files.back().part = parts.emplace(std::make_pair(source.link, path), int(parts.size())).first->second;
         paths[name] = found_file;
     }
     if (files.empty()) {

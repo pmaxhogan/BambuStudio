@@ -863,6 +863,38 @@ TEST_CASE("\"Reload from disk\" of a copy that was never cut goes on beside one 
     CHECK(CR::question(two, p.recipe, {}).text == stays.text);
 }
 
+TEST_CASE("\"Reload from disk\" knows the copies of one link under two names in the record", "[recut][reload][same_file][contour]")
+{
+    WithAnother p;
+    p.remove('B');
+    p.cut(p.two, false, SameFile::Record::Contour);
+    p.recipe.journal.solids.front().file = "l_a";
+    p.cut(p.one);
+    REQUIRE(p.recorded);
+    REQUIRE(p.recipe.journal.solids.size() == 2);
+    REQUIRE(CR::write_link_file(p.model, p.links));
+    std::vector<const ModelVolume *> selected;
+    for (const ModelObject *o : p.model.objects)
+        selected.push_back(o->volumes.front());
+    const auto files = CR::files_of_reload(p.model, p.recipe.journal, p.memory, CR::find_pieces(p.recipe.journal, selected));
+    REQUIRE(files.size() == 2);
+    CHECK(files[0].link == "l_a");
+    CHECK(files[1].link == "l_a");
+    // As the program numbers the entries of one link and path.
+    const auto ask = [&](int part_number) {
+        std::vector<CR::RefreshEntry> entries;
+        for (const CR::ReloadFile &file : files)
+            entries.push_back({ part(38., 22.), { file.solids.begin(), file.solids.end() }, false, part_number });
+        CR::Options options;
+        options.moved_part = CR::MovedPart::KeepPlane;
+        return CR::plan_refresh(p.model, p.recipe, entries, options);
+    };
+    CHECK(ask(-1).level == CR::Level::Refuse);
+    CHECK(ask(0).level == CR::Level::Warn);
+    CHECK(ask(0).pieces.size() == 2);
+    CHECK(ask(0).staying.size() == 2);
+}
+
 TEST_CASE("A copy that stays is named with all of its pieces", "[recut][reload][same_file][contour]")
 {
     WithAnother p;

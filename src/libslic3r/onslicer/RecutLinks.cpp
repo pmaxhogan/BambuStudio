@@ -1621,6 +1621,12 @@ std::vector<ReloadFile> files_of_reload(Model &model, const Journal &given, cons
                 if (const Match m = match_of(journal, *v); m.op >= 0 && std::count(out[i].solids.begin(), out[i].solids.end(), root_solid(journal, m.op, m.output)) != 0)
                     out[i].parts.push_back(v);
     }
+    for (ReloadFile &file : out) {
+        std::set<std::string> of;
+        for (const int solid : file.solids)
+            of.insert(parts.owners(solid).begin(), parts.owners(solid).end());
+        file.link = of.size() == 1 ? *of.begin() : std::string();
+    }
     return out;
 }
 
