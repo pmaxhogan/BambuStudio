@@ -59,6 +59,7 @@ struct Planner
     RefreshPlan        plan;
     std::vector<Live>  live;
     std::vector<Alike> alike {};
+    std::vector<Live>  staying {};                               // pieces of the copies that stay, see leave_copies(). None of them is in `live`
     std::vector<Live>  changed {};                               // copies of pieces that are none any more
     std::vector<int>   entry_of {};                              // by solid: its entry, or -1. Empty: everything belongs together
     WorkCount          work { plan.work, options };
@@ -140,6 +141,10 @@ struct Planner
                 a               = in.op;
                 b               = in.output;
             }
+        return some_of(names);
+    }
+    static std::string some_of(const std::vector<std::string> &names)
+    {
         std::string out;
         for (size_t i = 0; i < std::min<size_t>(names.size(), 4); ++i)
             out += (i == 0 ? "" : ", ") + names[i];
@@ -152,6 +157,26 @@ struct Planner
         return it == recipe.solids.end() ? nullptr : &it->second;
     }
 
+    // Why this piece cannot be made again, or nothing. Of all cuts that made it.
+    std::optional<Reason> not_repeatable(const Live &l) const
+    {
+        for (int op = l.match.op, output = l.match.output; op >= 0;) {
+            const Op & o    = recipe.journal.ops[op];
+            const auto note = std::find_if(o.notes.begin(), o.notes.end(), [](Reason r) { return !can_override(r); });
+            if (note != o.notes.end())
+                return *note;
+            if (o.mode == Mode::Unsupported)
+                return Reason::SelfCheckFailed;
+            if (o.anchor != Anchor::Absolute && o.anchor != Anchor::Ask)
+                return Reason::AnchorNotSupported;
+            const Input &in = o.inputs[o.outputs[output].input];
+            op              = in.op;
+            output          = in.output;
+        }
+        return {};
+    }
+    void leave_copies(const RefreshEntry &entry);
+    bool is_version(int solid, int version, const indexed_triangle_set &file, const std::string &file_id) const;
     bool has_live(int solid) const
     {
         return std::any_of(live.begin(), live.end(), [&](const Live &l) { return l.match.op >= 0 && root_solid(recipe.journal, l.match.op, l.match.output) == solid; });
@@ -223,7 +248,8 @@ struct Planner
     std::set<OutputId>        body_slid;
     std::string part_name(const ModelVolume &volume) const
     {
-        const auto n = std::count_if(live.begin(), live.end(), [&volume](const Live &l) { return l.match.op >= 0 && l.v->get_object() == volume.get_object(); });
+        const auto here = [&volume](const Live &l) { return l.match.op >= 0 && l.v->get_object() == volume.get_object(); };
+        const auto n    = std::count_if(live.begin(), live.end(), here) + std::count_if(staying.begin(), staying.end(), here);
         return n > 1 ? for_plan(volume.name) : std::string();
     }
     void add_readings(int solid, int op, const ModelVolume &volume);
@@ -297,6 +323,88 @@ struct Planner
     std::map<std::pair<int, int>, Fit> connector_fit;
 };
 
+// Is this version of the solid what the new file holds?
+bool Planner::is_version(int solid, int version, const indexed_triangle_set &file, const std::string &file_id) const
+{
+    const Solid &       record = recipe.journal.solids[solid];
+    const SolidVersion &is     = record.versions[version];
+    if (is.id == file_id)
+        return true;
+    const indexed_triangle_set *mesh = record.whole_file ? nullptr : mesh_of(is);
+    return mesh && content_id(pick_bodies(*mesh, file, false, options).solid) == is.id;
+}
+
+// All pieces of one part that went into its first cut belong together, as their halves have to fit. When one of them comes from a cut
+// that cannot be repeated, all of them stay as they are and are named, and the other copies of the part are updated. Without another
+// copy nothing changes here, and the plan is refused.
+void Planner::leave_copies(const RefreshEntry &entry)
+{
+    const Journal &journal = recipe.journal;
+    const auto     is_mine = [&](const Live &l) { return l.match.op >= 0 && entry.solids.count(root_solid(journal, l.match.op, l.match.output)) > 0; };
+    const auto     copy_of = [&journal](const Live &l) {
+        int op = l.match.op, input = journal.ops[op].outputs[l.match.output].input;
+        while (journal.ops[op].inputs[input].op >= 0) {
+            const Input &in = journal.ops[op].inputs[input];
+            op              = in.op;
+            input           = journal.ops[op].outputs[in.output].input;
+        }
+        return std::make_pair(op, input);
+    };
+    struct Stays { Reason reason; OutputId at; std::vector<const Live *> pieces; };
+    std::map<std::pair<int, int>, Stays> copies;
+    for (const Live &l : live)
+        if (is_mine(l)) {
+            if (l.match.how == Match::How::Ambiguous)
+                return; // nobody can say which copy it is of
+            if (const std::optional<Reason> why = not_repeatable(l))
+                copies.try_emplace(copy_of(l), Stays { *why, { l.match.op, l.match.output }, {} });
+        }
+    const auto stays = [&](const Live &l) { return is_mine(l) && copies.count(copy_of(l)) > 0; };
+    if (copies.empty() || std::none_of(live.begin(), live.end(), [&](const Live &l) { return is_mine(l) && !stays(l); }))
+        return;
+    const auto first = std::stable_partition(live.begin(), live.end(), [&](const Live &l) { return !stays(l); });
+    staying.insert(staying.end(), first, live.end());
+    live.erase(first, live.end());
+
+    const indexed_triangle_set file    = normalized(entry.mesh);
+    const std::string          file_id = content_id(file);
+    for (const Live &l : staying)
+        if (is_mine(l))
+            copies.at(copy_of(l)).pieces.push_back(&l);
+    // Does a piece have the shape of the new file already? By solid and version.
+    std::map<std::pair<int, int>, bool> known;
+    const auto                          shows = [&](const Live &l) {
+        if (!l.match.found())
+            return false;
+        const std::pair<int, int> at { root_solid(journal, l.match.op, l.match.output), journal.ops[l.match.op].outputs[l.match.output].gens[l.match.generation].version };
+        const auto                it = known.find(at);
+        return it != known.end() ? it->second : known[at] = is_version(at.first, at.second, file, file_id);
+    };
+    for (const auto &[copy, why] : copies) {
+        bool                     old    = false;
+        const ModelObject *      object = nullptr;
+        std::vector<std::string> names;
+        for (const Live *l : why.pieces) {
+            const bool is_old = !shows(*l);
+            plan.staying.push_back({ l->v->id(), why.reason, is_old });
+            old |= is_old;
+            object                 = object ? object : model.objects[l->object];
+            const std::string part = part_name(*l->v), name = part.empty() ? for_plan(model.objects[l->object]->name) : part;
+            if (std::find(names.begin(), names.end(), name) == names.end())
+                names.push_back(name);
+        }
+        if (!old)
+            continue; // it has the shape of this file, so there is nothing to say
+        Finding f { why.reason, Level::Warn, root_solid(journal, why.at.first, why.at.second), why.at.first, why.at.second };
+        f.object_name = for_plan(object->name);
+        f.part_name   = some_of(names);
+        if (f.part_name == f.object_name)
+            f.part_name.clear();
+        plan.level = std::max(plan.level, f.level);
+        plan.findings.push_back(std::move(f));
+    }
+}
+
 // Is `file` the newest version, does a piece show it, and is there an older one? A piece that has the same shape in both
 // says nothing: all of them may have been undone by a program that knows nothing about the record.
 bool Planner::has_newest(int solid, const indexed_triangle_set &file, const std::string &file_id) const
@@ -304,11 +412,8 @@ bool Planner::has_newest(int solid, const indexed_triangle_set &file, const std:
     const Journal &journal = recipe.journal;
     const Solid &  record  = journal.solids[solid];
     const int      newest  = int(record.versions.size()) - 1;
-    if (record.versions.back().id != file_id) {
-        const indexed_triangle_set *mesh = record.whole_file ? nullptr : mesh_of(record.versions.back());
-        if (!mesh || content_id(pick_bodies(*mesh, file, false, options).solid) != record.versions.back().id)
-            return false;
-    }
+    if (!is_version(solid, newest, file, file_id))
+        return false;
     bool shown = false, older = false;
     for (const Live &l : live) {
         if (!l.match.found() || root_solid(journal, l.match.op, l.match.output) != solid)
@@ -729,9 +834,10 @@ void Planner::plan_pieces(const SolidPlan &solid)
         p.paint_moved = options.keeps_paint && is_painted(*l.v) && (p.paint_moved || moved_since(older) || (p.body_moved != Vec3d::Zero() && !faces_in_out(derive_view(journal, p.op, p.output)).empty()));
         p.current     = fingerprint(l.v->mesh().its);
         // Parts of one object move with their bodies. An object of its own stays where the user put it.
-        p.stay        = p.body_moved != Vec3d::Zero() && std::none_of(live.begin(), live.end(), [&](const Live &o) {
+        const auto beside = [&](const Live &o) {
             return o.object == l.object && o.volume != l.volume && o.match.op >= 0 && root_solid(journal, o.match.op, o.match.output) == solid.solid;
-        });
+        };
+        p.stay        = p.body_moved != Vec3d::Zero() && std::none_of(live.begin(), live.end(), beside) && std::none_of(staying.begin(), staying.end(), beside);
         plan.pieces.push_back(std::move(p));
     }
     judge_connectors(solid.solid);
@@ -742,12 +848,13 @@ void Planner::plan_pieces(const SolidPlan &solid)
     // Undo removes a cut from the project, but not from the journal. So only a cut that something is left of can
     // miss a piece. A piece that was cut again is there as long as one of its own pieces is.
     std::set<OutputId> there;
-    for (const Live &l : live)
-        for (int op = l.match.op, output = l.match.output; op >= 0 && there.insert({ op, output }).second;) {
-            const Input &in = journal.ops[op].inputs[journal.ops[op].outputs[output].input];
-            op              = in.op;
-            output          = in.output;
-        }
+    for (const std::vector<Live> *pieces : { &live, &staying })
+        for (const Live &l : *pieces)
+            for (int op = l.match.op, output = l.match.output; op >= 0 && there.insert({ op, output }).second;) {
+                const Input &in = journal.ops[op].inputs[journal.ops[op].outputs[output].input];
+                op              = in.op;
+                output          = in.output;
+            }
     for (int o = 0; o < int(journal.ops.size()); ++o) {
         const int  n    = int(journal.ops[o].outputs.size());
         const auto left = [&](int i) { return there.count({ o, i }) > 0; };
@@ -1370,6 +1477,8 @@ RefreshPlan plan_refresh(const Model &model, const Recipe &recipe, const std::ve
     planner.live    = std::move(origins.live);
     planner.alike   = std::move(origins.alike);
     planner.changed = std::move(origins.changed);
+    for (const RefreshEntry &entry : entries)
+        planner.leave_copies(entry);
     for (size_t e = 0; e < entries.size(); ++e) {
         std::vector<int> solids;
         std::copy_if(entries[e].solids.begin(), entries[e].solids.end(), std::back_inserter(solids), [&planner](int solid) { return planner.has_live(solid); });

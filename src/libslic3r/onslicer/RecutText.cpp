@@ -98,8 +98,20 @@ static std::string readings_of(const Finding &f, const RefreshPlan &plan)
 
 TooMuchWork::TooMuchWork() : std::runtime_error(describe(Finding { Reason::TooLarge }, {})) {}
 
+// A copy of the part that stays, see RefreshPlan::staying.
+static std::string copy_stays(Reason reason)
+{
+    const char *why = reason == Reason::ContourCut         ? "it was cut by its contours, and such a cut cannot be repeated" :
+                      reason == Reason::SelfCheckFailed    ? "its cut could not be reproduced when it was made, so it cannot be repeated" :
+                      reason == Reason::AnchorNotSupported ? "its cut plane is set to move with the size of the part, which is not supported yet" :
+                                                             "its cut cannot be repeated";
+    return std::string("This copy stays as it is: ") + why + ". To update it, delete its pieces, add the part again, and cut it again.";
+}
+
 std::string describe(const Finding &f, const RefreshPlan &plan)
 {
+    if (is_staying_copy(f))
+        return copy_stays(f.reason);
     const double percent = 100. * f.value;
     std::string  connector = "Connector " + std::to_string(f.connector + 1);
     for (const ConnectorPlan &c : plan.connectors)

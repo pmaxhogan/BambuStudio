@@ -4291,7 +4291,7 @@ TEST_CASE("A body of a split that moved through its cut can lose paint, and the 
     CHECK(about_paint(r[0]) == (is_cut ? may_be_missing(names) : ""));
 }
 
-TEST_CASE("Pieces of the linked part in a cut that cannot be repeated stop the update, or stay and are named, which was a refusal before", "[recut][links][names][not_this][contour]")
+TEST_CASE("Pieces of the linked part in a cut that cannot be repeated stay and are named, and the copy that was cut by a plane is updated", "[recut][links][names][not_this][contour]")
 {
     // The linked part is there twice. One is cut by a plane. The other one is in an object with a part that is another one,
     // and this object gets a cut that cannot be repeated. The file has the shape of the first part in the object.
@@ -4349,19 +4349,15 @@ TEST_CASE("Pieces of the linked part in a cut that cannot be repeated stop the u
     INFO("the linked part first " << linked_first << ", by contour " << by_contour << ", status " << int(r[0].status) << " parts " << r[0].parts << " pieces " << r[0].pieces << " " << r[0].code << " " << r[0].message);
     for (const std::string &w : r[0].warnings)
         UNSCOPED_INFO(w);
-    if (linked_first) {
-        CHECK(r[0].status == LinkStatus::Refused);
-        CHECK(p.volume() == Approx(before));
-        return;
-    }
-    // The file that the cut was recorded with is that of the part which is none of the link. So the record does not say where the
-    // other one is from, and its id is none of the link. It stays, and that is said.
+    // The file that the cut was recorded with can be that of the part which is none of the link. Then the record does not say where the
+    // other one is from, and its id is none of the link. Else it is a copy of the linked part. It stays, and that is said.
     CHECK(r[0].status == LinkStatus::Updated);
     CHECK(r[0].pieces == 2);
     std::string said;
     for (const std::string &w : r[0].warnings)
         said += w + " | ";
-    CHECK(said.find("Another part named a.stl was not updated, because nothing tells whether it is the same part: copy") != std::string::npos);
+    const std::string names_it = !linked_first ? "is the same part: copy" : by_contour ? "copy: This copy stays as it is: it was cut by its contours, and such a cut cannot be repeated." : "copy: This copy stays as it is: its cut could not be reproduced";
+    CHECK(said.find(names_it) != std::string::npos);
     CHECK(said.find("marked") == std::string::npos);
     CHECK(p.volume() == Approx(before - CR::mesh_volume(block()) + CR::mesh_volume(block(38.))));
     // Again at the next update, when the project keeps the new mesh or none. The record has a note, which is about the text only.
@@ -4375,7 +4371,7 @@ TEST_CASE("Pieces of the linked part in a cut that cannot be repeated stop the u
     INFO(said);
     CHECK(next[0].status == LinkStatus::Updated);
     CHECK(next[0].pieces == 2);
-    CHECK(said.find("is the same part: copy") != std::string::npos);
+    CHECK(said.find(names_it) != std::string::npos);
     CHECK(said.find("marked") == std::string::npos);
 }
 
