@@ -118,15 +118,23 @@ public:
         const auto known = m_record.key_of_solid.find(solid);
         return known != m_record.key_of_solid.end() ? known->second : m_journal.solids.at(size_t(solid)).file;
     }
-    // `whole`: the keys of files with a copy of the part that was never cut.
-    std::vector<Recut::RefreshEntry> entries(const Recut::SourceFiles &meshes, const std::set<std::string> &whole) const
+    // `meshes`: of these files, by their keys. The record can have copies of one linked part under several keys.
+    std::vector<Recut::RefreshEntry> entries(const Recut::SourceFiles &meshes, const std::vector<CutFile> &files) const
     {
+        std::map<std::string, const CutFile *>     by_key;
+        std::map<std::pair<int, std::string>, int> parts; // by link and file
+        for (const CutFile &file : files)
+            by_key[file.name] = &file;
         std::vector<Recut::RefreshEntry> out;
         for (const auto &[key, mesh] : meshes) {
-            out.push_back({ mesh, {}, whole.count(key) > 0 });
+            out.push_back({ mesh, {} });
             for (int solid = 0; solid < int(m_journal.solids.size()); ++solid)
                 if (!key.empty() && of(solid) == key)
                     out.back().solids.insert(solid);
+            const CutFile &file   = *by_key.at(key);
+            out.back().whole_copy = file.whole_copy;
+            if (file.link >= 0)
+                out.back().part = parts.emplace(std::make_pair(file.link, file.path), int(parts.size())).first->second;
         }
         return out;
     }
@@ -173,16 +181,6 @@ static Recut::SourceFiles read_files(const std::vector<CutFile> &files)
     Recut::SourceFiles out;
     for (const CutFile &file : files)
         out[file.name] = load_mesh_file(file.path).its;
-    return out;
-}
-
-// See CutFile::whole_copy.
-static std::set<std::string> with_whole_copy(const std::vector<CutFile> &files)
-{
-    std::set<std::string> out;
-    for (const CutFile &file : files)
-        if (file.whole_copy)
-            out.insert(file.name);
     return out;
 }
 
@@ -501,7 +499,6 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const C
     }
 
     Recut::SourceFiles  given = read_files(files); // by the key
-    const std::set<std::string> whole = with_whole_copy(files);
     const auto          shown         = [&recipe](const std::string &file) { return Recut::file_name_of(recipe.journal, CutRecord::name_of(file)); }; // not the id of a link
     const auto          file_of_solid = [&keys](const Recut::Finding &f) { return keys.of(f.solid); };
     // The answers are for one file each, and the levels of the re-cut code for all. So the question about new bodies is asked here.
@@ -514,7 +511,7 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const C
     };
     const auto is_outdated = [&](const SamePart *answer, const std::string &file) { return answer && answer->same && answer->id != ids[file]; };
     const auto make_plan   = [&] {
-        Recut::RefreshPlan now = Recut::plan_refresh(model, recipe, keys.entries(given, whole), options);
+        Recut::RefreshPlan now = Recut::plan_refresh(model, recipe, keys.entries(given, files), options);
         out.outdated.clear();
         ids                    = replaced_ids(recipe.journal, keys, now, given, answers.project);
         for (Recut::Finding &f : now.findings) {
@@ -840,7 +837,7 @@ void verify_cuts(const std::string &path, const CutRecord &record, const std::ve
     Recut::Recipe recipe;
     if (Recut::load_recipe(loaded.model, recipe) != Recut::LoadStatus::Loaded)
         throw Error("the written project has no complete record of its cuts");
-    const Recut::RefreshPlan plan = Recut::plan_refresh(loaded.model, recipe, Keys(record, recipe.journal).entries(read_files(files), with_whole_copy(files)), options_of(policy));
+    const Recut::RefreshPlan plan = Recut::plan_refresh(loaded.model, recipe, Keys(record, recipe.journal).entries(read_files(files), files), options_of(policy));
     if (!plan.has(Recut::Reason::Unchanged) || !plan.pieces.empty())
         throw Error("the pieces in the written project are not the ones that were planned");
 }

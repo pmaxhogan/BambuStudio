@@ -199,7 +199,7 @@ struct Planner
         }
         return false;
     }
-    void leave_copies(const RefreshEntry &entry);
+    void leave_copies(const std::set<int> &solids, const indexed_triangle_set &mesh, bool whole_copy);
     bool has_staying(const RefreshEntry &entry) const
     {
         return std::any_of(staying.begin(), staying.end(), [&](const Live &l) { return entry.solids.count(root_solid(recipe.journal, l.match.op, l.match.output)) > 0; });
@@ -366,10 +366,10 @@ bool Planner::is_version(int solid, int version, const indexed_triangle_set &fil
 // that cannot be repeated, all of them stay as they are and are named, and the other copies of the part are updated. Without another
 // copy, cut or whole, nothing changes here, and the plan is refused. So it is, too, when a cut or split of any of them was read off its
 // pieces: each piece got a record of its own then, and nothing says which of them are of one copy.
-void Planner::leave_copies(const RefreshEntry &entry)
+void Planner::leave_copies(const std::set<int> &solids, const indexed_triangle_set &mesh, bool whole_copy)
 {
     const Journal &journal = recipe.journal;
-    const auto     is_mine = [&](const Live &l) { return l.match.op >= 0 && entry.solids.count(root_solid(journal, l.match.op, l.match.output)) > 0; };
+    const auto     is_mine = [&](const Live &l) { return l.match.op >= 0 && solids.count(root_solid(journal, l.match.op, l.match.output)) > 0; };
     struct Stays { Reason reason; OutputId at; std::vector<const Live *> pieces; };
     std::map<std::pair<int, int>, Stays> copies;
     for (const Live &l : live)
@@ -382,13 +382,13 @@ void Planner::leave_copies(const RefreshEntry &entry)
                 copies.try_emplace(copy_of(l), Stays { *why, { l.match.op, l.match.output }, {} });
         }
     const auto stays = [&](const Live &l) { return is_mine(l) && copies.count(copy_of(l)) > 0; };
-    if (copies.empty() || (!entry.whole_copy && std::none_of(live.begin(), live.end(), [&](const Live &l) { return is_mine(l) && !stays(l); })))
+    if (copies.empty() || (!whole_copy && std::none_of(live.begin(), live.end(), [&](const Live &l) { return is_mine(l) && !stays(l); })))
         return;
     const auto first = std::stable_partition(live.begin(), live.end(), [&](const Live &l) { return !stays(l); });
     staying.insert(staying.end(), first, live.end());
     live.erase(first, live.end());
 
-    const indexed_triangle_set file    = normalized(entry.mesh);
+    const indexed_triangle_set file    = normalized(mesh);
     const std::string          file_id = content_id(file);
     for (const Live &l : staying)
         if (is_mine(l))
@@ -1514,8 +1514,15 @@ RefreshPlan plan_refresh(const Model &model, const Recipe &recipe, const std::ve
     planner.live    = std::move(origins.live);
     planner.alike   = std::move(origins.alike);
     planner.changed = std::move(origins.changed);
-    for (const RefreshEntry &entry : entries)
-        planner.leave_copies(entry);
+    struct Part { std::set<int> solids; const indexed_triangle_set *mesh; bool whole_copy; };
+    std::map<std::pair<int, size_t>, Part> parts; // the second number only tells those without a first one apart
+    for (size_t e = 0; e < entries.size(); ++e) {
+        Part &part = parts.try_emplace({ entries[e].part, entries[e].part < 0 ? e : 0 }, Part { {}, &entries[e].mesh, false }).first->second;
+        part.solids.insert(entries[e].solids.begin(), entries[e].solids.end());
+        part.whole_copy |= entries[e].whole_copy;
+    }
+    for (const auto &[of, part] : parts)
+        planner.leave_copies(part.solids, *part.mesh, part.whole_copy);
     for (size_t e = 0; e < entries.size(); ++e) {
         std::vector<int> solids;
         std::copy_if(entries[e].solids.begin(), entries[e].solids.end(), std::back_inserter(solids), [&planner](int solid) { return planner.has_live(solid); });

@@ -690,6 +690,9 @@ struct RefreshEntry
     // The caller has a copy of this part that was never cut, and brings it to this file or knows that it has its shape. Then a copy
     // with a cut that cannot be repeated stays, see RefreshPlan::staying, also when no other piece can be updated.
     bool                 whole_copy { false };
+    // Entries with the same number here are of the same part, and have the same mesh: for a caller with one entry for each name in the
+    // record. Then a copy in one of them counts for the others. -1: no other entry is of this part.
+    int                  part { -1 };
 };
 // Changes nothing. Plans the solids of the entries. All others are left alone, and say nothing about these: what is decided
 // for solids of the same part together, as where a part moved to, needs them in ONE entry. Two entries can be about files of
