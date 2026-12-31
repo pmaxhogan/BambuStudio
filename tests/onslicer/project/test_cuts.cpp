@@ -1689,7 +1689,8 @@ namespace {
 // by a plane, and then one half by contours. Those with a capital letter are of another linked part, with the file Other.
 const std::string Other = "other.stl";
 
-std::string make_copies(const Folder &folder, const std::string &name, const std::string &copies)
+// With `two_names` the record has the first copy under the id of its link, and the others under the name of the file.
+std::string make_copies(const Folder &folder, const std::string &name, const std::string &copies, bool two_names = false)
 {
     const TempFolder scratch;
     set_temporary_dir(scratch.path());
@@ -1729,6 +1730,8 @@ std::string make_copies(const Folder &folder, const std::string &name, const std
         const ModelObjectPtrs halves = cut(objects[i], 42., kind == 'c');
         if (kind == 'h')
             cut(halves[halves[0]->bounding_box().size().x() > halves[1]->bounding_box().size().x() ? 0 : 1], 20., true);
+        if (two_names && i == 0)
+            project.recipe.journal.solids.front().file = "l_0";
     }
     REQUIRE(Recut::save_recipe(project.model, project.recipe).ok);
     save(project.model, folder.file(name));
@@ -1832,6 +1835,35 @@ TEST_CASE("A copy with a cut that cannot be repeated stays and is named, and the
     INFO(next.json.dump(1));
     CHECK(next.json["status"] == "written");
     CHECK_FALSE(finding(next.json, "cut-contour-cut")); // it has the shape of this file
+}
+
+TEST_CASE("The tool updates the other copy as the app does when the record has the copies under two names", "[onslicer][cuts][links][cli]")
+{
+    const Folder      folder;
+    const std::string copies = GENERATE(as<std::string>(), "cp", "pc", "hp", "cc");
+    INFO(copies);
+    const std::string project = make_copies(folder, "p.3mf", copies, true), before = folder.file("before.3mf"), after = folder.stl(File, changed_part());
+    write_file(before, read_file(project));
+    REQUIRE(read_cut_record(Project(project)).files == std::set<std::string>{ "l_0", File });
+    const Run               result = run({ "update", project, "--mesh", after }, folder);
+    const Recut::LinkResult said   = update_in_app(before, after, folder.file("app.3mf"));
+    INFO(result.json.dump(1));
+    INFO(said.message);
+    const bool possible = copies != "cc";
+    CHECK(said.status == (possible ? Recut::LinkStatus::Updated : Recut::LinkStatus::Refused));
+    CHECK(result.code == (possible ? 6 : 3));
+    CHECK(std::count_if(result.json["findings"].begin(), result.json["findings"].end(), [](const Json &f) { return f["code"] == "cut-contour-cut" && f["level"] == "warn"; }) == (possible ? 1 : 0));
+    CHECK(changed_count(before, project) == (possible ? 1 : 0));
+    const auto tool = volumes_of(project), app = volumes_of(folder.file("app.3mf"));
+    REQUIRE(tool.size() == app.size());
+    for (const auto &[guid, volume] : tool)
+        CHECK(app.at(guid) == Approx(volume));
+    if (possible) {
+        const Run same = run({ "update", project, "--mesh", after }, folder);
+        INFO(same.json.dump(1));
+        CHECK(same.code == 6);
+        CHECK(same.json["status"] == "unchanged");
+    }
 }
 
 TEST_CASE("Without another copy a cut by contours is refused, and nothing is written", "[onslicer][cuts][links][cli]")

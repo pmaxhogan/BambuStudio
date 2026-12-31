@@ -58,6 +58,7 @@ struct CutFile
     std::string path;
     std::string record_as;       // the name that its solids get in the record; empty: they keep theirs
     bool        certain = false; // the caller named the parts by guid, so an unlikely new version is no reason to refuse
+    int         link       = -1;    // that its key belongs to
     bool        whole_copy = false; // the call brings a copy of the part that was never cut to this file, see Recut::RefreshEntry
 };
 // A piece without a record, with the mesh it was cut from. The cut is read off the piece.

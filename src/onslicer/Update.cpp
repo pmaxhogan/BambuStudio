@@ -1466,8 +1466,10 @@ private:
             for (const Part &part : o.parts)
                 if (const auto at = given.find(part.mesh); at != given.end())
                     whole.emplace(m_links.find(part), at->second);
-        for (CutFile &file : m_cut_files)
-            file.whole_copy = whole.count({ link_of_record(file.name), file.path }) > 0;
+        for (CutFile &file : m_cut_files) {
+            file.link       = link_of_record(file.name);
+            file.whole_copy = whole.count({ file.link, file.path }) > 0;
+        }
     }
 
     // Makes the cuts again and adds the pieces to the changes.
