@@ -48,6 +48,7 @@ What came with version 2 is marked (2), what came with version 3 is marked (3).
 | 7 | a part in `bind.not_this` of a link is none of its parts | - |
 | 7 | bodies of a file that share an edge are counted one by one, so `split_from.of` and the numbers in `split_from.bodies[]` can be others than before for such a file; `bodies[]` has several when they are one part | - |
 | 7 | `skipped[]` also has links with nothing updated for the reasons `shared-mesh` and `cut-found-by-shape` | - |
+| 7 | CHANGED: a copy of a part with a cut that cannot be made again no longer stops the update of the other copies. Before, exit 3 with `cut-contour-cut`, `cut-self-check-failed` or `cut-anchor-not-supported`; now that copy is left and the others are updated, exit 6 with the same code as a warning. When the call updates no other copy, it is still exit 3 | - |
 
 Two versions that can do different things never have the same number, once one of them was released. Names of features stay.
 A caller that needs a feature should ask at its start and say plainly when it is missing: an older version ends with exit code 2 for an
