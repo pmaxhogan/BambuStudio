@@ -90,7 +90,7 @@ TEST_CASE("A folder for updates that somebody holds is emptied, used again, and 
     fs::create_directories(state);
     REQUIRE(prepare_state_folder(state, error));
     write_file(state / "new" / "App" / "old.txt", "old version");
-    write_file(state / "previous.txt", "1 0 2");
+    write_file(state / "previous.txt", "1 0 2 2");
 #ifdef _WIN32
     // Somebody has it as working folder. It holds the folder before its own first line, which writes the file.
     struct Holder : ChildProcess
@@ -150,7 +150,7 @@ TEST_CASE("What a locked file leaves in the folder for updates is removed by the
     make_app(app);
     REQUIRE(prepare_state_folder(state, error));
     write_file(locked, "old version");
-    write_file(state / "previous.txt", "1 0 2");
+    write_file(state / "previous.txt", "1 0 2 2");
 #ifdef _WIN32
     HANDLE file = CreateFileW(locked.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
     REQUIRE(file != INVALID_HANDLE_VALUE);

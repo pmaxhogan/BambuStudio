@@ -187,7 +187,7 @@ bool was_updated(const std::filesystem::path &installed, int own_build);
 
 extern const char PREVIOUS_FILE[]; // "previous.txt"
 // After an update the version before it is kept until the new one has lasted (90 seconds) in two sessions. False when that
-// was not written. Then the last count is still there.
+// was not written. Then the last count is still there. Each build has a count of its own: another one begins at 0.
 bool remember_previous(const std::filesystem::path &installed, int build);
 // At start. The number of the build before, when it is time to offer the way back: two starts ended before they had
 // lasted. Else 0.

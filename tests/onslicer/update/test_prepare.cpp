@@ -155,8 +155,51 @@ TEST_CASE("A count of the sessions that cannot be read does not remove the versi
     CHECK_FALSE(session_lasted(app, 2));
     write_file(state / "previous.txt", "1 0");
     CHECK_FALSE(session_lasted(app, 2));
-    write_file(state / "previous.txt", "1 0 1\n");
+    write_file(state / "previous.txt", "1 0 1 2\n");
     CHECK(session_lasted(app, 2));
+}
+
+// Somebody can put another build in the app's place by hand while a version from before is still kept.
+TEST_CASE("Only its own starts and sessions count for a build", "[update][prepare][sessions]")
+{
+    TempFolder     temp;
+    const fs::path app = temp.path / "App", state = state_folder(app);
+    std::string    error;
+    REQUIRE(prepare_state_folder(state, error));
+    write_file(state / "new" / "App" / "who", "the version before");
+    REQUIRE(remember_previous(app, 10));
+    SECTION("two starts of another build ended early")
+    {
+        CHECK(session_started(app, 11) == 0);
+        CHECK(session_started(app, 11) == 0);
+        // The way back is there for build 12, too, and is offered after two early ends of its own.
+        CHECK(plan_to_go_back(app, 12));
+        CHECK(session_started(app, 12) == 0);
+        CHECK(session_started(app, 12) == 0);
+        CHECK(session_started(app, 12) == 10);
+        // Build 11 is back, and begins again.
+        CHECK(session_started(app, 11) == 0);
+    }
+    SECTION("a session of another build lasted")
+    {
+        CHECK_FALSE(session_lasted(app, 11));
+        CHECK_FALSE(session_lasted(app, 12)); // the version from before stays
+        CHECK(session_lasted(app, 12));
+    }
+    SECTION("the end of a session takes nothing from the count of another build")
+    {
+        CHECK(session_started(app, 11) == 0);
+        CHECK(session_started(app, 11) == 0);
+        session_ended(app, 12);
+        CHECK(session_started(app, 11) == 10);
+    }
+    SECTION("it is not known whose count it is")
+    {
+        write_file(state / "previous.txt", "10 2 1\n");
+        CHECK(session_started(app, 11) == 0);
+        CHECK_FALSE(session_lasted(app, 11));
+        CHECK(session_lasted(app, 11));
+    }
 }
 
 TEST_CASE("A session that cannot be counted is counted later, and the last count stays", "[update][prepare][sessions]")
@@ -169,13 +212,13 @@ TEST_CASE("A session that cannot be counted is counted later, and the last count
     REQUIRE(remember_previous(app, 1));
     CHECK_FALSE(session_lasted(app, 2, &counted));
     CHECK(counted);
-    CHECK(read_file(count) == "1 0 1\n");
+    CHECK(read_file(count) == "1 0 1 2\n");
     fs::create_directory(in_the_way); // like a full disk: the count cannot be written
     CHECK_FALSE(remember_previous(app, 3));
     CHECK_FALSE(session_lasted(app, 2, &counted));
     CHECK_FALSE(counted);
     CHECK(session_started(app, 2) == 0);
-    CHECK(read_file(count) == "1 0 1\n");
+    CHECK(read_file(count) == "1 0 1 2\n");
     fs::remove(in_the_way);
     CHECK(session_lasted(app, 2, &counted));
     CHECK(counted);
@@ -373,7 +416,7 @@ TEST_CASE("After a No the question about the way back comes only after two more 
     REQUIRE(prepare_state_folder(state, error));
     write_file(state / "new" / "App" / "who", "the version before");
     REQUIRE(remember_previous(app, 10));
-    if (GENERATE(false, true)) write_file(state / "previous.txt", "10 7 0\n"); // a version before this rule has counted on
+    if (GENERATE(false, true)) write_file(state / "previous.txt", "10 7 0 11\n"); // a version before this rule has counted on
     for (int i = 0; i < 4; ++i) session_started(app, 11); // the question did not come, for example because of another window
     CHECK(session_started(app, 11) == 10);
     session_ended(app, 11); // No
@@ -399,7 +442,7 @@ TEST_CASE("The version from before is offered again when the update was not inst
     TempFolder     temp;
     const int      running = build_number(), before = running + 1, newer = running + 2;
     const fs::path app = temp.path / "App", state = state_folder(app), place = state / "new" / "App", next = state / "next" / "new" / "App";
-    std::string    error, count = std::to_string(before) + " 2 1\n";
+    std::string    error, count = std::to_string(before) + " 2 1 " + std::to_string(running) + "\n";
     REQUIRE(prepare_state_folder(state, error));
     write_file(place / "who", "the version before");
     write_file(next / "who", "the next version");
@@ -446,7 +489,7 @@ TEST_CASE("The version from before is offered again when the update was not inst
         plan.rename = [&](const fs::path &from, const fs::path &to, std::error_code &ec) { rename_when_free(from, to, ec); if (++moves == 2) throw Killed(); };
         CHECK_THROWS_AS(use_update(plan, error), Killed);
         CHECK(session_started(app, running) == 0); // it would offer the next version under the number of the one before
-        count = std::to_string(before) + " 3 1\n";
+        count = std::to_string(before) + " 3 1 " + std::to_string(running) + "\n";
         is_back(running);
         CHECK(session_started(app, running) == before);
     }

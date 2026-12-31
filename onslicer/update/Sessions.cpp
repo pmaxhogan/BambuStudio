@@ -8,7 +8,7 @@ namespace Slic3r { namespace Onslicer {
 
 namespace fs = std::filesystem;
 
-// "<build that is kept> <starts that ended early> <sessions that lasted>". Written by use_update().
+// "<build that is kept> <starts that ended early> <sessions that lasted> <build that they belong to>". Written by use_update().
 const char PREVIOUS_FILE[] = "previous.txt";
 
 namespace {
@@ -16,14 +16,24 @@ namespace {
 struct Previous
 {
     int build{0}, ended_early{0}, lasted{0};
+    int counted{0}; // the build whose starts and sessions these are. 0 before its first one.
 };
 
-// Nothing after the user went back: then the kept folder holds the version that did not work.
+bool read_count(const fs::path &file, Previous &previous)
+{
+    std::ifstream in(file);
+    if (!(in >> previous.build >> previous.ended_early >> previous.lasted)) return false;
+    if (!(in >> previous.counted)) previous.counted = 0;
+    return true;
+}
+
+// Nothing after the user went back: then the kept folder holds the version that did not work. A build whose count this is
+// not, for example one that the user put in place by hand, begins its own.
 std::optional<Previous> read_previous(const fs::path &installed, int own_build)
 {
-    Previous      previous;
-    std::ifstream in(state_folder(installed) / PREVIOUS_FILE);
-    if (!installed.empty() && other_owner(installed).empty() && in >> previous.build >> previous.ended_early >> previous.lasted && previous.build != own_build) {
+    Previous previous;
+    if (!installed.empty() && other_owner(installed).empty() && read_count(state_folder(installed) / PREVIOUS_FILE, previous) && previous.build != own_build) {
+        if (previous.counted != own_build) return Previous{ previous.build, 0, 0, own_build };
         previous.ended_early = std::min(previous.ended_early, 3); // see session_started(). A version before that rule counted on.
         return previous;
     }
@@ -36,7 +46,7 @@ bool write_previous(const fs::path &installed, const Previous &previous)
     const fs::path  file = state_folder(installed) / PREVIOUS_FILE, next = state_folder(installed) / "previous.new";
     std::error_code ec;
     std::ofstream   out(next, std::ios::binary);
-    out << previous.build << ' ' << previous.ended_early << ' ' << previous.lasted << '\n';
+    out << previous.build << ' ' << previous.ended_early << ' ' << previous.lasted << ' ' << previous.counted << '\n';
     out.close();
     if (out) fs::rename(next, file, ec);
     return out && !ec;
@@ -48,13 +58,12 @@ bool cannot_be_read(const fs::path &installed)
     const fs::path  file = state_folder(installed) / PREVIOUS_FILE;
     std::error_code ec;
     Previous        previous;
-    std::ifstream   in(file);
-    return fs::exists(fs::symlink_status(file, ec)) && !(in >> previous.build >> previous.ended_early >> previous.lasted);
+    return fs::exists(fs::symlink_status(file, ec)) && !read_count(file, previous);
 }
 
 } // namespace
 
-bool remember_previous(const fs::path &installed, int build) { return write_previous(installed, { build, 0, 0 }); }
+bool remember_previous(const fs::path &installed, int build) { return write_previous(installed, { build, 0, 0, 0 }); }
 
 bool was_updated(const fs::path &installed, int own_build)
 {

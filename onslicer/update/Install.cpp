@@ -546,7 +546,7 @@ bool clear_next(const fs::path &state)
     return !ec && !old;
 }
 
-// The build in a count, or 0. The two numbers after it change with every start.
+// The build in a count, or 0. The numbers after it change with every start.
 static int counted_build(const fs::path &file) { return std::atoi(first_line(file).c_str()); }
 
 bool is_half_used(const fs::path &state, int own_build)
