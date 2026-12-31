@@ -823,6 +823,69 @@ TEST_CASE("A version that the helper took back stays for a minute, too", "[updat
     CHECK(was_just_tried(state));
 }
 
+// The user goes back to the version from before, and that one is updated at once.
+TEST_CASE("After a way back the newer version stays for a minute, too", "[update][prepare]")
+{
+    TempFolder        temp;
+    const int         running = build_number(), newer = running + 1, before = running + 2;
+    const fs::path    app = temp.path / "App", state = state_folder(app), place = state / "new" / "App", next = state / "next" / "new" / "App", tried = state / "next" / "tried.txt";
+    const std::string nobody = "http://127.0.0.1:1/";
+    const bool        kept_one = GENERATE(false, true); // did the version that is put back keep one itself?
+    std::string       error;
+    int               asked = 0;
+    CAPTURE(kept_one);
+    fs::create_directories(file_list_in(app).parent_path());
+    write_file(app / HELPER_PLACE, "program");
+    REQUIRE(write_file_list(app, error));
+    REQUIRE(prepare_state_folder(state, error));
+    REQUIRE(claim_state_folder(app));
+    // The update to the newer version. The files of the app itself stay: only the folder for updates matters here.
+    if (kept_one) {
+        write_file(place / "who", "the version before");
+        REQUIRE(remember_previous(app, before));
+    }
+    write_file(next / "who", "the newer version");
+    SwapPlan plan;
+    plan.build     = newer;
+    plan.installed = app;
+    plan.state     = state;
+    plan.fresh     = next;
+    plan.rename    = when_free;
+    REQUIRE(use_update(plan, error));
+    write_file(place / "who", "the version that runs now"); // the helper has exchanged the two
+    // The clean-up of the newer version has not come yet, or only half of it.
+    if (!kept_one) fs::remove_all(state / "next");
+
+    // The way back, as the app does it when it quits.
+    std::optional<SwapPlan> back = plan_to_go_back(app, newer);
+    REQUIRE(back);
+    REQUIRE(back->build == running);
+    REQUIRE(use_update(*back, error));
+    write_file(place / "who", "the newer version"); // exchanged again
+    CHECK(report_started(app, running).empty());
+    write_file(state / "result.txt", "updated\n");
+
+    const auto prepare = [&] {
+        return prepare_update({ nobody + "m.json", nobody, true }, { newer + 2, "1", "t", "", "", "", nobody + "p.zip", 1, "" }, app, [&](uint64_t, uint64_t) { return ++asked < 3; }, error);
+    };
+    // It has just ended. The user stops the update while it waits.
+    CHECK_FALSE(prepare());
+    CHECK(asked == 3);
+    CHECK(read_file(place / "who") == "the newer version");
+    CHECK(was_just_tried(state));
+    // Reading the result does not end the minute.
+    CHECK(report_started(app, running).empty());
+    CHECK(was_just_tried(state));
+    // After it the next update removes that version, and keeps the one from before.
+    write_file(tried, "ended 1000000000\n");
+    CHECK_FALSE(prepare()); // nobody answers
+    CHECK(read_file(place / "who") == (kept_one ? "the version before" : ""));
+    CHECK_FALSE(fs::exists(state / "next"));
+    const std::optional<SwapPlan> still = plan_to_go_back(app, running);
+    CHECK(still.has_value() == kept_one);
+    if (still) CHECK(still->build == before);
+}
+
 TEST_CASE("The minute after a trial begins at its end", "[update][prepare]")
 {
     TempFolder     temp;

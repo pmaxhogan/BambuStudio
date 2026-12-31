@@ -116,7 +116,8 @@ std::optional<SwapPlan> prepare_update(const Feed &feed, const Release &release,
 // was started, its files stay, too, until a clean-up or the next update, see was_just_tried().
 void drop_update(const std::filesystem::path &installed, const std::filesystem::path &state);
 // The prepared version takes the place of the one from before, which cannot be offered any more. When that does not work,
-// everything is as it was. Does nothing for a way back.
+// everything is as it was. For a way back it moves nothing, and only marks that the build that runs has just run, see
+// was_just_tried(): the exchange puts it into this folder, and the next update would remove it at once.
 bool use_update(SwapPlan &plan, std::string &error);
 
 // Marks the update as tried, then calls `app` and `helper`: the programs of the new version start. When both say yes, so does this.

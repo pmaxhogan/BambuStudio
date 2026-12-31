@@ -610,9 +610,15 @@ static bool move_folder(const SwapPlan &plan, const fs::path &from, const fs::pa
 
 bool use_update(SwapPlan &plan, std::string &error)
 {
-    if (plan.way_back) return true;
-    const fs::path  next = next_in(plan.state) / "new", place = plan.state / "new", old = plan.state / "old";
     std::error_code ec, none;
+    if (plan.way_back) {
+        // The build that runs has not ended yet, and will be in the folder then. So its files stay for the minute, too. Without
+        // the mark, for example on a full disk, the way back goes on all the same.
+        fs::create_directory(next_in(plan.state), ec);
+        write_mark(plan.state, "begun");
+        return true;
+    }
+    const fs::path next = next_in(plan.state) / "new", place = plan.state / "new", old = plan.state / "old";
     error = "the prepared version could not be put in its place";
     fs::remove(plan.state / OLD_COUNT, ec); // first: it says that what is in "old" is whole
     if (!ec) fs::remove_all(old, ec);

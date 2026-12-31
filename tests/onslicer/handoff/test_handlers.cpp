@@ -431,6 +431,8 @@ TEST_CASE("Only the last step before the end of the app starts the exchange", "[
     CHECK(body(update, "std::string start_exchange()").find("start_helper(") != std::string::npos);
     CHECK(places(update, "start_exchange()").size() == 2); // itself and the one call
     CHECK(body(update, "    void finish()").find("start_exchange()") != std::string::npos);
+    // An update moves to its place first, and a way back is marked first.
+    CHECK(body(update, "std::string start_exchange()").find("if (use_update(*m_plan, error) && start_helper(*m_plan, arguments, error)) return {};") != std::string::npos);
     CHECK(places(update, "finish()").size() == 2); // itself and finish_update()
     const std::string app = read("src/slic3r/GUI/GUI_App.cpp");
     REQUIRE(places(app, "Onslicer::finish_update();").size() == 1);
