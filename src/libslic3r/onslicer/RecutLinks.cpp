@@ -468,6 +468,7 @@ public:
                 ModelVolume &v = *model.objects[o]->volumes[i];
                 if (!is_solid(v))
                     continue;
+                count_look();
                 Part part { { o, i, false }, &v, "", -1, alike.count(&v) > 0, changed.count(&v) > 0 };
                 if (const auto solid = solids.find(&v); solid != solids.end()) {
                     part.at.piece = true;
@@ -475,19 +476,12 @@ public:
                     part.source   = journal.solids[part.solid].file;
                     m_sources.emplace(part.source, m_parts.size());
                     m_of_solid[part.solid].push_back(m_parts.size());
-                    add_name(file_name_of(part.source));
-                } else if (!v.part_guid().empty())
-                    m_guids.emplace(boost::algorithm::to_upper_copy(v.part_guid()), m_parts.size());
-                add_name(v.name);
-                add_name(source_name(v.source.input_file));
-                for (const std::string &name : { v.name, v.get_object()->name, bare_name(v.source.input_file), part.at.piece ? file_name_of(journal, part.source) : std::string() })
-                    m_like.emplace_back(boost::algorithm::to_upper_copy(name), m_parts.size());
-                if (!v.part_guid().empty())
-                    m_ids.emplace(boost::algorithm::to_upper_copy(v.part_guid()), m_parts.size());
+                }
+                m_places.emplace(&v, m_parts.size());
                 m_parts.push_back(std::move(part));
+                m_listed.emplace_back();
+                list(m_parts.size() - 1, journal);
             }
-        std::sort(m_names.begin(), m_names.end());
-        std::sort(m_like.begin(), m_like.end());
         for (size_t i = 0; i < m_origins.live.size(); ++i)
             m_live[solids[m_origins.live[i].v]].push_back(i);
 
@@ -511,6 +505,38 @@ public:
                     add_owners(in.solid, in.guid, false);
         }
     }
+
+    PartsBy(const PartsBy &) = delete;
+    PartsBy &operator=(const PartsBy &) = delete;
+
+    // These parts got another mesh, file or id. Everything else that this was made from is as it was. False: what the record says of
+    // one of them counts, too, so this has to be made again.
+    bool read_again(const std::set<const ModelVolume *> &volumes, const Journal &journal)
+    {
+        for (const ModelVolume *v : volumes)
+            if (const auto place = m_places.find(v); place == m_places.end())
+                return false;
+            else if (const Part &part = m_parts[place->second]; !journal.ops.empty() && (part.at.piece || part.changed || part.alike || links_with(journal, v->part_guid()).empty()))
+                return false; // the shape of a part of a link is never compared with those of the record
+        for (const ModelVolume *v : volumes) {
+            const size_t place = m_places.at(v);
+            count_look();
+            Listed &old = m_listed[place];
+            for (const auto &name : old.names)
+                m_names.erase(name);
+            for (const auto &name : old.like)
+                m_like.erase(name);
+            for (const auto &guid : old.guids)
+                m_guids.erase(guid);
+            for (const auto &id : old.ids)
+                m_ids.erase(id);
+            old = {};
+            list(place, journal);
+        }
+        return true;
+    }
+    // Then the shape tells of all parts which piece they are, as nobody knows an id.
+    bool lost() const { return m_origins.lost; }
 
     const Part &operator[](size_t index) const { return m_parts[index]; }
     // Of a recorded piece, or -1.
@@ -607,18 +633,36 @@ public:
 
 private:
     using Places = std::multimap<std::string, size_t>;
-    using Names  = std::vector<std::pair<std::string, size_t>>; // sorted
+    using Names  = std::multiset<std::pair<std::string, size_t>>;
+    struct Listed { std::vector<Names::const_iterator> names, like; std::vector<Places::const_iterator> guids, ids; }; // of one part
+
+    void list(size_t place, const Journal &journal)
+    {
+        const Part &       part = m_parts[place];
+        const ModelVolume &v    = *part.v;
+        Listed &           to   = m_listed[place];
+        const auto         add  = [place](Names &names, std::vector<Names::const_iterator> &of, const std::string &name) { of.push_back(names.emplace(boost::algorithm::to_upper_copy(name), place)); };
+        if (part.at.piece)
+            add(m_names, to.names, file_name_of(part.source));
+        else if (!v.part_guid().empty())
+            to.guids.push_back(m_guids.emplace(boost::algorithm::to_upper_copy(v.part_guid()), place));
+        add(m_names, to.names, v.name);
+        add(m_names, to.names, source_name(v.source.input_file));
+        for (const std::string &name : { v.name, v.get_object()->name, bare_name(v.source.input_file), part.at.piece ? file_name_of(journal, part.source) : std::string() })
+            add(m_like, to.like, name);
+        if (!v.part_guid().empty())
+            to.ids.push_back(m_ids.emplace(boost::algorithm::to_upper_copy(v.part_guid()), place));
+    }
 
     static std::vector<size_t> begins_with(const Names &names, const std::string &name)
     {
         const std::string   text = boost::algorithm::to_upper_copy(name);
         std::vector<size_t> out;
-        for (auto it = std::lower_bound(names.begin(), names.end(), std::make_pair(text, size_t(0))); it != names.end() && it->first.compare(0, text.size(), text) == 0 && text.empty() == it->first.empty(); ++it)
+        for (auto it = names.lower_bound(std::make_pair(text, size_t(0))); it != names.end() && it->first.compare(0, text.size(), text) == 0 && text.empty() == it->first.empty(); ++it)
             out.push_back(it->second);
         return in_order(std::move(out));
     }
 
-    void        add_name(const std::string &name) { m_names.emplace_back(boost::algorithm::to_upper_copy(name), m_parts.size()); }
     static void add_all(std::vector<size_t> &to, const Places &from, const std::string &text)
     {
         for (auto [it, end] = from.equal_range(text); it != end; ++it)
@@ -627,11 +671,11 @@ private:
 
     const Origins                               m_origins;
     std::map<const ModelVolume *, int>          m_solids;
-    Names                                       m_like;
-    Places                                      m_ids;
     std::vector<Part>                           m_parts;
-    std::vector<std::pair<std::string, size_t>> m_names; // in capitals, sorted
-    Places                                      m_guids; // in capitals
+    std::map<const ModelVolume *, size_t>       m_places; // in m_parts
+    std::vector<Listed>                         m_listed; // as m_parts: what is in the next four for each
+    Names                                       m_names, m_like; // in capitals
+    Places                                      m_guids, m_ids;  // in capitals
     Places                                      m_sources;
     std::map<int, std::vector<size_t>>          m_of_solid, m_live;
     std::map<int, std::set<std::string>>        m_owners;
@@ -987,10 +1031,11 @@ static void bind_entry(json &entry, Model &model, const Journal &journal, const 
         if (std::find(list.begin(), list.end(), value) == list.end())
             list.push_back(value);
     };
-    // Before a part gets its first id.
+    // Before a part gets its first id. Only for pieces, as it goes through the whole record.
     std::vector<const ModelVolume *> parts;
-    for (const LinkedVolume &at : volumes)
-        parts.push_back(model.objects[at.object]->volumes[at.volume]);
+    if (std::any_of(volumes.begin(), volumes.end(), [](const LinkedVolume &at) { return at.piece; }))
+        for (const LinkedVolume &at : volumes)
+            parts.push_back(model.objects[at.object]->volumes[at.volume]);
     const std::vector<Match> matches = matches_of(journal, parts);
     for (size_t n = 0; n < volumes.size(); ++n) {
         const LinkedVolume &at   = volumes[n];
@@ -1689,11 +1734,21 @@ static std::string source_of(const Journal &journal, const std::string &mesh_fil
     }
 }
 
+// What all updates of a call look at. Nothing of it changes while they are planned.
+struct LookedAt
+{
+    LookedAt(const Model &model, const Journal &journal, const json &data) : links(data), parts(model, journal, links, shapes) {}
+    Shapes        shapes;
+    const LinksBy links;
+    const PartsBy parts;
+};
+
 std::vector<ModelVolume *> record_link_splits(Model &model, Recipe &recipe, const std::string &link_data, const std::vector<LinkUpdate> &updates, const std::string &auxiliaries, const Options &options)
 {
     std::vector<ModelVolume *> marked;
     const std::optional<json>  data = parse_links(link_data);
     name_links(recipe.journal, data ? &*data : nullptr, auxiliaries);
+    std::optional<LookedAt> looked_at; // until a split is recorded
     for (const LinkUpdate &update : updates) {
         const json *entry = data ? entry_of(*data, update.link) : nullptr;
         if (!entry)
@@ -1705,11 +1760,12 @@ std::vector<ModelVolume *> record_link_splits(Model &model, Recipe &recipe, cons
         } catch (const TooMuchWork &) {
             continue; // plan_links() tells
         }
-        Shapes                           shapes;
-        const LinksBy                    links(*data);
-        const std::vector<ModelVolume *> split = split_off(PartsBy(model, recipe.journal, links, shapes), links, *entry, body_of(kept, options));
+        if (!looked_at)
+            looked_at.emplace(model, recipe.journal, *data);
+        const std::vector<ModelVolume *> split = split_off(looked_at->parts, looked_at->links, *entry, body_of(kept, options));
         if (split.empty() || std::any_of(split.begin(), split.end(), [](const ModelVolume *v) { return v->get_object()->is_cut(); }))
             continue;
+        looked_at.reset();
         Recipe           next = recipe;
         const SplitParts done = adopt_split(next, split, *kept, source_of(recipe.journal, text_at(*entry, "mesh_file"), *kept), options);
         if (done.other.empty() && done.unsure.empty()) {
@@ -1769,15 +1825,6 @@ static bool is_without_room(LinkPlan &plan, size_t size)
     plan.has_refresh = false;
     return true;
 }
-
-// What all updates of a call look at. Nothing of it changes while they are planned.
-struct LookedAt
-{
-    LookedAt(const Model &model, const Journal &journal, const json &data) : links(data), parts(model, journal, links, shapes) {}
-    Shapes        shapes;
-    const LinksBy links;
-    const PartsBy parts;
-};
 
 static std::vector<LinkedVolume> elsewhere_in(const Journal &journal, const std::set<int> &solids, const std::string &link, const std::string &mesh_file, const indexed_triangle_set &old_mesh, const std::vector<Live> &live)
 {
@@ -2613,6 +2660,17 @@ static void swap_mesh(ReadySwap &from)
     from.volume->source.input_file.swap(from.input_file);
 }
 
+// Is what a record of cuts asks of an entry the same in both? See LinksBy::with_guid(), Journal::bound and Journal::not_this.
+static bool knows_the_same(const json &a, const json &b)
+{
+    return text_at(a, "mesh_file") == text_at(b, "mesh_file") && [&a, &b] {
+        for (const char *key : { "guids", "pieces", "not_this" })
+            if (const json &was = child(child(a, "bind"), key), &is = child(child(b, "bind"), key); was != is && !(was.empty() && is.empty()))
+                return false;
+        return true;
+    }();
+}
+
 std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &link_data, std::vector<LinkPlan> plans, std::set<ObjectID> &changed, const std::string &auxiliaries,
                                     const std::function<void(const LinkPlan &)> &starts)
 {
@@ -2624,7 +2682,9 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
     if (data)
         for (const json &entry : child(*data, "links"))
             last[text_at(entry, "id")] = &entry;
-    std::optional<LinksBy>  links; // the parts change from one update to the next, the links only where one is noted
+    std::optional<LinksBy>  links;
+    std::optional<PartsBy>  parts; // kept as long as the updates change nothing but parts in one piece, and those are in `stale`
+    std::set<const ModelVolume *> stale;
     // Those that change parts first: noting an update writes its mesh file, and the first `starts` has to see the project as
     // it was.
     std::vector<LinkPlan *> order;
@@ -2654,6 +2714,8 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
                 ok = prepare_swap(swaps[i], find_volume(model, plan.swaps[i]), plan.mesh, plan.swaps[i].c_old, plan.update.file);
                 objects.insert(plan.swaps[i].object);
                 swapped.insert(swaps[i].volume);
+                if (ok) // now, as this needs memory
+                    stale.insert(swaps[i].volume);
             }
             if (plan.has_refresh) {
                 for (const PiecePlan &piece : plan.refresh.pieces)
@@ -2680,6 +2742,8 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
             if (ok) {
                 for (ReadySwap &swap : swaps)
                     swap_mesh(swap);
+                if (plan.has_refresh)
+                    parts.reset();
                 changed.merge(objects);
             } else {
                 LinkResult failed;
@@ -2696,11 +2760,18 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
                     Shapes                    shapes;
                     if (!links)
                         links.emplace(*data);
-                    // Before the first new id: with one part that is known the shape of the others counts no longer.
-                    follow_ids(model, recipe.journal);
+                    if (parts && (!plan.refresh.not_of.empty() || !parts->read_again(stale, recipe.journal)))
+                        parts.reset();
+                    stale.clear();
+                    // Before the first new id: with one part that is known the shape of the others counts no longer. Nothing is lost when
+                    // `parts` is still there.
+                    if (!parts)
+                        follow_ids(model, recipe.journal);
                     for (const auto &[solid, of] : plan.refresh.not_of)
                         recipe.journal.solids[solid].not_of = of;
-                    std::vector<LinkedVolume> volumes = find_entry(model, recipe.journal, PartsBy(model, recipe.journal, *links, shapes), *links, entry, auxiliaries, shapes).volumes;
+                    if (!parts)
+                        parts.emplace(model, recipe.journal, *links, shapes);
+                    std::vector<LinkedVolume> volumes = find_entry(model, recipe.journal, *parts, *links, entry, auxiliaries, shapes).volumes;
                     // Somebody said that they are its pieces.
                     for (int solid : r.status == LinkStatus::Updated ? plan.adopted : std::set<int>())
                         recipe.journal.solids[solid].file = plan.update.link;
@@ -2738,8 +2809,12 @@ std::vector<LinkResult> apply_links(Model &model, Recipe &recipe, std::string &l
                         r.warnings.push_back(r.status == LinkStatus::Updated ? "This update was not noted in the project. With it, the app could no longer read the link data of this project." :
                                                                                "The part already has the shape of the new version, but that version was not noted in the project. With it, the app could no longer read the link data of this project.");
                     }
-                    const json *same_id = last[plan.update.link];
-                    name_link(recipe.journal, before, entry, auxiliaries, same_id == &entry ? nullptr : same_id);
+                    const json *same_id = last[plan.update.link] == &entry ? nullptr : last[plan.update.link];
+                    name_link(recipe.journal, before, entry, auxiliaries, same_id);
+                    for (const LinkedVolume &v : volumes) // they can have got an id
+                        stale.insert(model.objects[v.object]->volumes[v.volume]);
+                    if (!recipe.journal.ops.empty() && (same_id || parts->lost() || !plan.adopted.empty() || !knows_the_same(before, entry)))
+                        parts.reset();
                     break;
                 }
     }
