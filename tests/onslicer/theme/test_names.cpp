@@ -142,6 +142,21 @@ TEST_CASE("Every listed text of the C++ files is there and has upstream's name",
     CHECK(count > 30);
 }
 
+// Plain literals do not go through the translation, so these are changed in upstream's files (HOOKS.md).
+TEST_CASE("Titles and messages that are not translated say the fork's name", "[names]")
+{
+    const std::string app = read("src/slic3r/GUI/GUI_App.cpp");
+    CHECK(app.find("\"Switching Onslicer to language \"") != std::string::npos);
+    CHECK(app.find("\"Onslicer - Switching language failed\"") != std::string::npos);
+    CHECK(app.find("\"Onslicer\", wxICON_QUESTION | wxYES_NO") != std::string::npos);
+    CHECK(app.find("Switching Bambu Studio") == std::string::npos);
+    CHECK(app.find("\"Bambu Studio - ") == std::string::npos);
+    CHECK(app.find("\"BambuStudio\", wxICON") == std::string::npos);
+    const std::string guide = read("src/slic3r/GUI/WebGuideDialog.cpp");
+    CHECK(guide.find("wxID_ANY, \"Onslicer\", wxDefaultPosition") != std::string::npos);
+    CHECK(guide.find("wxID_ANY, \"BambuStudio\"") == std::string::npos);
+}
+
 TEST_CASE("Help > Report issue opens the fork's page", "[names]")
 {
     const std::string frame = read("src/slic3r/GUI/MainFrame.cpp");
