@@ -74,6 +74,7 @@ enum class Reason {
     PieceEdited,          // the live mesh is not the recorded one
     PieceAmbiguous,       // several recorded pieces look like this volume
     PieceMissing,         // a recorded piece is no longer in the project
+    PaintTooDeep,         // its paint has more than MaxPaintDepth levels, so it cannot be put on a new mesh, see Options::keeps_paint
     OlderPlace,           // its own place is not known, and it stands to the others as in an older version of the file
     PartIdsLost,          // no part of the project has an id that somebody knows; the record took over those of the parts with the shape of a piece
     FoundByShape,         // only its shape says that it is this piece. Nobody has confirmed it, so nothing is updated without that
@@ -150,6 +151,9 @@ struct Options
     NewBodyPolicy   new_bodies { NewBodyPolicy::Auto };
     // Off: a body that is new is never taken for one that is gone. The old piece stays, and the new body is added.
     bool            pair_bodies { true };
+    // The plan refuses a piece whose paint cannot be put on its new mesh. Off: the caller looks at the paint of
+    // RefreshPlan::pieces before apply_refresh(), which refuses it in any case.
+    bool            keeps_paint { true };
     // Replaces default_level(). Silent keeps the finding in the plan. The reasons that make a refresh
     // impossible, see can_override(), stay at Refuse.
     std::map<Reason, Level> levels;
@@ -523,6 +527,7 @@ struct PiecePlan
     PieceSignals         signals;
     Vec3d                body_moved { Vec3d::Zero() };          // OUT frame, see Reason::BodyMoved
     bool                 stay { false };                        // an object of its own does not follow its body
+    bool                 painted { false };                     // in any layer
 };
 // Which bodies the piece of a split has now. Also for pieces that were cut again.
 struct SplitPlan

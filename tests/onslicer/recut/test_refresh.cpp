@@ -134,6 +134,19 @@ TEST_CASE("A plan changes nothing, and a failed apply leaves all pieces alone", 
         CHECK(edited == State(other.project.model, other.project.recipe));
     }
 
+    // The second piece got paint of too many levels after the plan was made.
+    {
+        Cut30                 other({ block() });
+        const CR::RefreshPlan old = other.plan(block(44.));
+        REQUIRE(old.pieces.size() == 2);
+        other.pieces[1]->volumes[0]->supported_facets.set_triangle_from_string(0, std::string(66, '4') + std::string(65, '1'));
+        const State           deep(other.project.model, other.project.recipe);
+        const CR::ApplyResult result = other.apply(old);
+        CHECK_FALSE(result.ok);
+        CHECK(std::string(result.error ? CR::to_string(*result.error) : "") == "paint-too-deep");
+        CHECK(deep == State(other.project.model, other.project.recipe));
+    }
+
     // Applied, then applied again.
     const CR::ApplyResult result = c.apply(plan);
     REQUIRE(result.ok);

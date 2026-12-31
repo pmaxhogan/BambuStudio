@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <string>
 
@@ -22,6 +23,7 @@ MeshKey mesh_key(const indexed_triangle_set &its);
 // Each file that write_bytes() wrote or tried to write counts.
 void   count_write();
 // How many answers had to be worked out so far. For tests.
+void   count_worked_out();
 size_t worked_out();
 // How often a part was looked at, to find its place in the record of cuts or whether it belongs to a link. For tests.
 void   count_look();
@@ -46,10 +48,63 @@ size_t links_read();
 // How many links were looked through for the guids and files that they know. For tests.
 void   count_link_known();
 size_t links_known();
+// How often a guid in a list of the link data, or one that a journal has from there, was looked at. For tests.
+void   count_guid_read();
+size_t guids_read();
 // How many bytes of link data were written as text, also where only the length was wanted. When json_file_text() writes a
 // second, shorter text, only that one counts. For tests.
 void   count_link_text(size_t bytes);
 size_t link_text_written();
+
+// One for each pair of a link without a part and a part that can be its own, see split_off(). One takes up to about 250 bytes.
+constexpr size_t MostAnswers = 100000;
+
+// The last `most` answers that were asked for are always known, and never more than twice as many are kept. So a project that
+// asks for no more than `most` at each look has them all at the next one.
+// Threads can ask at the same time. Then both may work out the same answer.
+template<class Key, class Value> class Answers
+{
+public:
+    explicit Answers(size_t most = MostAnswers) : m_most(most) {}
+    template<class Work> Value get(const Key &key, Work work)
+    {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (const auto it = m_new.find(key); it != m_new.end())
+                return it->second;
+            if (const auto it = m_old.find(key); it != m_old.end()) {
+                const Value out = it->second;
+                m_old.erase(it);
+                keep(key, out);
+                return out;
+            }
+        }
+        const Value                 out = work();
+        std::lock_guard<std::mutex> lock(m_mutex);
+        count_worked_out();
+        keep(key, out);
+        return out;
+    }
+    size_t size()
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_new.size() + m_old.size();
+    }
+
+private:
+    void keep(const Key &key, const Value &value)
+    {
+        if (m_new.size() >= m_most) {
+            m_old.swap(m_new);
+            m_new.clear();
+        }
+        m_new.emplace(key, value);
+    }
+
+    const size_t         m_most;
+    std::mutex           m_mutex;
+    std::map<Key, Value> m_new, m_old; // the old ones go when the new ones are full
+};
 
 // The meshes of one look at a project, which does not change meanwhile. Each is hashed once.
 class Shapes

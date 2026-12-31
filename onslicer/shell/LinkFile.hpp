@@ -32,6 +32,9 @@ std::string read_project_id(const boost::filesystem::path &link_file, const std:
 enum class Dropped { Nothing, Done, Failed, TooLong };
 Dropped drop_replaced_links(const boost::filesystem::path &link_file, std::vector<std::string> &new_entries, const std::function<bool(const std::string &link_id)> &has_part);
 
+// How often a No, one value of a list not_this, was looked at for that. For tests.
+size_t noes_read();
+
 // What the engine is told about the link data of the open project, see open_project in onslicer/bridge/protocol.json: a JSON
 // object with links and withoutPart. link_data: the text of link.json, empty without link data. Empty when this version does
 // not know the text, or when it is nested too deep or has too many links. Never throws.

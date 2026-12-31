@@ -8,7 +8,6 @@
 #include <atomic>
 #include <cstring>
 #include <filesystem>
-#include <mutex>
 #include <tuple>
 
 namespace Slic3r { namespace Recut {
@@ -16,6 +15,7 @@ namespace Slic3r { namespace Recut {
 static std::atomic<uint64_t> s_writes { 0 };
 static std::atomic<size_t>   s_worked_out { 0 };
 void   count_write() { ++s_writes; }
+void   count_worked_out() { ++s_worked_out; }
 size_t worked_out() { return s_worked_out; }
 
 static std::atomic<size_t> s_looks { 0 };
@@ -47,6 +47,10 @@ size_t links_read() { return s_links_read; }
 static std::atomic<size_t> s_links_known { 0 };
 void   count_link_known() { ++s_links_known; }
 size_t links_known() { return s_links_known; }
+
+static std::atomic<size_t> s_guids_read { 0 };
+void   count_guid_read() { ++s_guids_read; }
+size_t guids_read() { return s_guids_read; }
 
 static std::atomic<size_t> s_link_text { 0 };
 void   count_link_text(size_t bytes) { s_link_text += bytes; }
@@ -90,31 +94,6 @@ static std::string file_key(const std::string &path)
 }
 
 // ---- Answers -------------------------------------------------------------------------------
-
-// Threads can ask at the same time. Then both may work out the same answer.
-template<class Key, class Value> class Answers
-{
-public:
-    template<class Work> Value get(const Key &key, Work work)
-    {
-        {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            if (const auto it = m_known.find(key); it != m_known.end())
-                return it->second;
-        }
-        const Value                 out = work();
-        std::lock_guard<std::mutex> lock(m_mutex);
-        ++s_worked_out;
-        if (m_known.size() >= 10000)
-            m_known.clear();
-        m_known.emplace(key, out);
-        return out;
-    }
-
-private:
-    std::mutex           m_mutex;
-    std::map<Key, Value> m_known;
-};
 
 const MeshKey &Shapes::key(const ModelVolume &v)
 {

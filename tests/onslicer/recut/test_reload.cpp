@@ -1052,6 +1052,45 @@ TEST_CASE("What the user is asked", "[reload]")
         CHECK(CR::question(plan, app.recipe).ask == Ask::Refuse);
         CHECK(app.plan("part.stl", path, CR::overridden({}, plan)).level == Level::Refuse);
     }
+    SECTION("paint of too many levels on a piece: refused for good, also when the part moved")
+    {
+        const bool   shifted = GENERATE(false, true);
+        ModelVolume &v       = *app.model.objects[1]->volumes[0];
+        v.seam_facets.set_triangle_from_string(0, std::string(66, '4') + std::string(65, '1'));
+        dir.write("part.stl", moved(block(43.), Vec3d(0., 0., shifted ? 5. : 0.)));
+        const CR::RefreshPlan plan = app.plan("part.stl", path);
+        const CR::Question    q    = CR::question(plan, app.recipe);
+        const std::string     line = app.model.objects[1]->name + ": The paint is too detailed to be kept on a new mesh. Remove it, then update again.";
+        CHECK(plan.level == Level::Refuse);
+        CHECK(plan.pieces.size() == 2);
+        CHECK(q.ask == (shifted ? Ask::Choose : Ask::Refuse));
+        CHECK(q.text == "- " + line + "\n");
+        CR::Options stay, follow;
+        stay.moved_part   = CR::MovedPart::KeepPlane;
+        follow.moved_part = CR::MovedPart::FollowPart;
+        const CR::Choice c = CR::choice(app.plan("part.stl", path, stay), app.plan("part.stl", path, follow), app.recipe);
+        CHECK_FALSE(c.possible); // so nobody is asked
+        CHECK(c.keep.find(line) != std::string::npos);
+        CHECK(app.plan("part.stl", path, CR::overridden(stay, plan)).level == Level::Refuse);
+        v.seam_facets.reset();
+        CHECK(app.plan("part.stl", path, stay).can_apply());
+    }
+    SECTION("a painted piece of a part that moved: the notice says that paint may be missing")
+    {
+        const std::string name = app.model.objects[1]->name, line = "Paint may be missing on " + name + ", as the part seems to have moved in its CAD file. Please check it.";
+        CR::Options       how;
+        how.moved_part = GENERATE(CR::MovedPart::KeepPlane, CR::MovedPart::FollowPart);
+        const auto told = [&](double by) {
+            dir.write("part.stl", moved(block(43.), Vec3d(0., 0., by)));
+            const CR::RefreshPlan plan = app.plan("part.stl", path, how);
+            CHECK(CR::report(plan, app.recipe, {}, false).find("aint") == std::string::npos); // a link has a warning for it
+            return CR::report(plan, app.recipe);
+        };
+        CHECK(told(5.).find("aint") == std::string::npos);
+        app.model.objects[1]->volumes[0]->seam_facets.set_triangle_from_string(0, "4");
+        CHECK(told(5.).find(line) != std::string::npos);
+        CHECK(told(0.).find("aint") == std::string::npos);
+    }
     SECTION("another file")
     {
         CHECK(CR::question(CR::plan_refresh(app.model, app.recipe, { { "other.stl", block(1.) } }), app.recipe).ask == Ask::Nothing);

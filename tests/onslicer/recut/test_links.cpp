@@ -18,6 +18,8 @@
 #include <chrono>
 #include <cstdio>
 #include <functional>
+#include <random>
+#include <regex>
 
 using namespace RecutTest;
 namespace CR = Slic3r::Recut;
@@ -1934,14 +1936,20 @@ TEST_CASE("Many updates look at the links and parts of a project together", "[re
     constexpr int Parts = 60;
     struct Counts { size_t looks, known, read; };
     const auto now = [] { return Counts { CR::looked_at(), CR::links_known(), CR::links_read() }; };
+    const bool cut = GENERATE(false, true), fresh = GENERATE(false, true);
     const auto run = [&](int updates_of) {
         Stored s;
+        if (!cut) { // l_b goes, with its two pieces
+            while (s.p.project.model.objects.size() > 1)
+                s.p.project.model.delete_object(s.p.project.model.objects.back());
+            s.p.project.recipe = {};
+        }
         add_parts(s, Parts, true);
         Model &model = s.p.project.model;
         s.p.links    = CR::read_link_file(model).value();
         std::vector<CR::LinkUpdate> updates;
         for (int i = 0; i < updates_of; ++i)
-            updates.push_back({ "x" + std::to_string(i), s.write("part" + std::to_string(i), its_make_cube(6., 6., 6.)), "" });
+            updates.push_back({ "x" + std::to_string(i), s.write("part" + std::to_string(i), its_make_cube(6., 6., 6.)), fresh ? entry("x" + std::to_string(i), "part" + std::to_string(i) + ".stl", "m2").dump() : "" });
         CR::UpdateAnswers answers;
         answers.moved        = CR::WhenMoved::Follow;
         const Counts before  = now();
@@ -1953,16 +1961,107 @@ TEST_CASE("Many updates look at the links and parts of a project together", "[re
             CHECK(r.status == LinkStatus::Updated);
         }
         const Counts done = now();
-        std::printf("%d updates of %d parts: %zu looks and %zu links to plan, read %zu times; %zu links to apply, read %zu times\n", updates_of, Parts, planned.looks - before.looks, planned.known - before.known,
-                    planned.read - before.read, done.known - planned.known, done.read - planned.read);
-        return std::make_pair(Counts { planned.looks - before.looks, planned.known - before.known, planned.read - before.read }, Counts { 0, done.known - planned.known, done.read - planned.read });
+        std::printf("%s, %d updates of %d parts: %zu looks and %zu links to plan, read %zu times; %zu looks and %zu links to apply, read %zu times\n", cut ? "with a cut" : "without a cut", updates_of, Parts, planned.looks - before.looks,
+                    planned.known - before.known, planned.read - before.read, done.looks - planned.looks, done.known - planned.known, done.read - planned.read);
+        return std::make_pair(Counts { planned.looks - before.looks, planned.known - before.known, planned.read - before.read }, Counts { done.looks - planned.looks, done.known - planned.known, done.read - planned.read });
     };
     const auto one = run(1), many = run(Parts);
     CHECK(many.first.looks <= one.first.looks + 10 * Parts);
     CHECK(many.first.known == one.first.known);
     CHECK(many.first.read == one.first.read);
+    CHECK(many.second.looks <= one.second.looks + 10 * Parts);
     CHECK(many.second.known <= one.second.known + 2 * Parts);
     CHECK(many.second.read == one.second.read);
+}
+
+TEST_CASE("Many updates in one call end as with a call for each", "[recut][links][store][mix]")
+{
+    // The same project twice: links with a part in one piece, with copies of it, with a cut or split part, without a known part,
+    // and two links that have the same part.
+    const int  seed = GENERATE(range(0, 12));
+    const bool cuts = seed % 3 != 0;
+    INFO("seed " << seed);
+    std::vector<int> kept_apart; // how many were updated, to see that the test does something
+    const auto run = [&](bool together) {
+        std::mt19937 random(seed + 1);
+        const auto   one_of = [&random](int n) { return int(random() % unsigned(n)); };
+        Linked       p;
+        const auto   shape = [](int i, double y) { return block(y) + box({ 100., 0., 0. }, { 110. + i, y, 20. }); };
+        std::vector<CR::LinkUpdate> updates;
+        constexpr int               Count = 9;
+        for (int i = 0; i < Count; ++i) {
+            const std::string id = "l_" + std::to_string(i), file = "part" + std::to_string(i) + ".stl";
+            ModelObject *     object = p.add(id, file, shape(i, 40.));
+            const int         kind   = one_of(6);
+            for (int n = kind == 1 ? 1 + one_of(2) : 0; n > 0; --n) { // with the id, with another one, or with none; and perhaps another shape
+                ModelVolume &copy = *p.project.model.add_object(*object)->volumes[0];
+                if (const int guid = one_of(3); guid > 0)
+                    copy.set_part_guid(guid == 1 ? "copy-" + std::to_string(i) + "-" + std::to_string(n) : "");
+                if (one_of(3) == 0)
+                    copy.set_mesh(TriangleMesh(block(33.)));
+            }
+            if (kind == 2 && cuts)
+                p.cut(object);
+            if (kind == 3 && cuts)
+                p.project.split(object);
+            json data = json::parse(p.links);
+            json &bind = data["links"][i]["bind"];
+            if (kind == 4) // nobody knows its part any more
+                bind.erase("guids");
+            if (kind == 5 && i > 0 && data["links"][i - 1]["bind"].contains("guids"))
+                for (const json guid : data["links"][i - 1]["bind"]["guids"])
+                    bind["guids"].push_back(guid);
+            if (one_of(4) == 0)
+                bind["not_this"] = { "copy-" + std::to_string(i) + "-1" };
+            p.links = data.dump();
+            // Some have the new shape already, and some get no entry.
+            const double      now = one_of(5) == 0 ? 40. : 44.; // one after the other: compilers differ in the order of arguments
+            const std::string mid = one_of(3) == 0 ? "" : "m2";
+            updates.push_back(p.update(id, file, shape(i, now), mid));
+        }
+        CR::name_links(p.project.recipe.journal, p.links);
+        std::vector<CR::LinkPlan> plans = p.plan(updates, { WhenMoved::Stay, WhenUnsure::Apply });
+        std::stable_partition(plans.begin(), plans.end(), [](const CR::LinkPlan &plan) { return plan.result.status == LinkStatus::Updated; });
+        std::vector<CR::LinkResult> results;
+        if (together)
+            results = CR::apply_links(p.project.model, p.project.recipe, p.links, plans, p.changed);
+        else
+            for (const CR::LinkPlan &plan : plans)
+                results.push_back(CR::apply_links(p.project.model, p.project.recipe, p.links, { plan }, p.changed).front());
+        std::string text;
+        int         updated = 0;
+        for (const CR::LinkResult &r : results) {
+            updated += r.status == LinkStatus::Updated;
+            text += r.link + " " + std::to_string(int(r.status)) + " " + r.code + " " + r.message + " " + std::to_string(r.parts) + "/" + std::to_string(r.pieces) + "\n";
+            for (const std::string &w : r.warnings)
+                text += "  " + w + "\n";
+        }
+        kept_apart.push_back(updated);
+        for (const ModelObject *o : p.project.model.objects)
+            for (const ModelVolume *v : o->volumes)
+                text += v->name + " " + v->part_guid() + " " + v->source.input_file + " " + CR::content_id(v->mesh().its) + "\n";
+        json links = json::parse(p.links);
+        for (json &link : links["links"])
+            link["applied"].erase("applied_at");
+        text += links.dump(1) + "\n" + CR::to_json(p.project.recipe.journal);
+        // Each run makes other ids: each gets a number.
+        static const std::regex            uuid("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+        std::map<std::string, std::string> numbers;
+        std::string                        out;
+        auto                               from = text.cbegin();
+        for (std::sregex_iterator it(text.begin(), text.end(), uuid), end; it != end; ++it) {
+            out.append(from, (*it)[0].first);
+            out += numbers.try_emplace(it->str(), "id-" + std::to_string(numbers.size())).first->second;
+            from = (*it)[0].second;
+        }
+        return out.append(from, text.cend());
+    };
+    const std::string together = run(true), apart = run(false);
+    CHECK(kept_apart[0] > 0);
+    const size_t at = size_t(std::mismatch(together.begin(), together.end(), apart.begin(), apart.end()).first - together.begin());
+    INFO("together: " << together.substr(at < 200 ? 0 : at - 200, 400));
+    const bool same = together == apart; // too long to print
+    CHECK(same);
 }
 
 TEST_CASE("A part that one update binds to its link is not bound to the link of the next one, too", "[recut][links][store]")
@@ -3686,6 +3785,134 @@ TEST_CASE("A linked part with paint of too many levels is not updated", "[recut]
     CHECK(same(v->mesh().its, moved(block(44.), -CR::used_bounding_box(block(44.)).center())));
 }
 
+TEST_CASE("A linked part of which a piece has paint of too many levels is not updated, and nobody is asked about it", "[recut][links][paint]")
+{
+    const auto   paint = [](int depth) { return std::string(size_t(depth) + 1, '4') + std::string(size_t(depth), '1'); };
+    const bool   split = GENERATE(false, true), shifted = GENERATE(false, true);
+    const int    layer = GENERATE(0, 1, 2, 3), depth = GENERATE(64, 65);
+    INFO("split " << split << ", moved in its file " << shifted << ", layer " << layer << ", depth " << depth);
+    const auto   shape = [&](double y) { return split ? block(y) + box({ 100., 0., 0. }, { 120., y, 20. }) : block(y); };
+    const auto   by    = [&](double y) { return moved(shape(y), shifted ? Vec3d(0., 0., 5.) : Vec3d(0., 0., 0.)); };
+    Linked       p;
+    ModelObject *object = p.add("l_a", "a.stl", shape(40.)), *other = p.add("l_b", "b.stl", block());
+    const std::vector<ModelVolume *> pieces = [&] {
+        if (split)
+            return p.project.split(object);
+        std::vector<ModelVolume *> out;
+        for (ModelObject *o : p.cut(object))
+            out.push_back(o->volumes[0]);
+        return out;
+    }();
+    REQUIRE(pieces.size() == 2);
+    ModelVolume *            v        = pieces[1];
+    FacetsAnnotation *const  layers[] = { &v->supported_facets, &v->seam_facets, &v->mmu_segmentation_facets, &v->fuzzy_skin_facets };
+    layers[layer]->set_triangle_from_string(0, paint(depth));
+    const TriangleMesh *const meshes[] = { pieces[0]->mesh_ptr(), pieces[1]->mesh_ptr() };
+    const auto               was      = layers[layer]->get_data();
+    const json               link     = p.link(0);
+    const std::string        journal  = CR::to_json(p.project.recipe.journal);
+    const CR::UpdateAnswers  asks { WhenMoved::Ask, WhenUnsure::Ask }, stays { WhenMoved::Stay, WhenUnsure::Ask };
+    if (depth == 64) {
+        const auto r = p.run({ p.update("l_a", "a.stl", by(44.)) }, stays);
+        INFO(r[0].message);
+        CHECK(r[0].status == LinkStatus::Updated);
+        CHECK(r[0].pieces == 2);
+        if (!shifted)
+            CHECK_FALSE(layers[layer]->empty());
+        return;
+    }
+    const auto r = p.run({ p.update("l_a", "a.stl", by(44.)), p.update("l_b", "b.stl", block(44.)) }, asks);
+    REQUIRE(r.size() == 2);
+    CHECK(r[0].status == LinkStatus::Refused);
+    CHECK(r[0].code == "paint-too-deep");
+    CHECK(r[0].message == (split ? v->name : v->get_object()->name) + ": The paint is too detailed to be kept on a new mesh. Remove it, then update again.");
+    // The other link does not wait for it.
+    CHECK(r[1].status == LinkStatus::Updated);
+    CHECK(same(other->volumes[0]->mesh().its, moved(block(44.), -CR::used_bounding_box(block(44.)).center())));
+    for (size_t i = 0; i < 2; ++i)
+        CHECK(pieces[i]->mesh_ptr() == meshes[i]);
+    CHECK(layers[layer]->get_data() == was);
+    CHECK(p.link(0) == link);
+    CHECK(CR::to_json(p.project.recipe.journal) == journal);
+    // Without the paint it can be updated.
+    layers[layer]->reset();
+    CHECK(p.run({ p.update("l_a", "a.stl", by(44.)) }, stays)[0].status == LinkStatus::Updated);
+    CHECK(v->mesh_ptr() != meshes[1]);
+}
+
+namespace {
+double area_of(const indexed_triangle_set &its)
+{
+    double out = 0.;
+    for (const stl_triangle_vertex_indices &t : its.indices)
+        out += 0.5 * (its.vertices[t[1]] - its.vertices[t[0]]).cross(its.vertices[t[2]] - its.vertices[t[0]]).cast<double>().norm();
+    return out;
+}
+void paint_all(ModelVolume &v)
+{
+    for (size_t f = 0; f < v.mesh().its.indices.size(); ++f)
+        v.supported_facets.set_triangle_from_string(int(f), "4");
+}
+} // namespace
+
+TEST_CASE("After a move in the file the user is told that paint may be missing, and where it is lost", "[recut][links][paint][moved]")
+{
+    enum class Kind { Whole, Cut, Split };
+    const Kind      kind   = GENERATE(Kind::Whole, Kind::Cut, Kind::Split);
+    const bool      edited = GENERATE(false, true);
+    const WhenMoved answer = GENERATE(WhenMoved::Stay, WhenMoved::Follow);
+    INFO("kind " << int(kind) << ", edited " << edited << ", stays " << (answer == WhenMoved::Stay));
+    struct Result { double painted; std::string warnings, names; size_t told; };
+    const auto run = [&](const Vec3d &by, bool paint) {
+        const auto   shape = [&](double y) { return box({ 5., 5., 0. }, { 45., y, 20. }) + (kind == Kind::Split ? box({ 100., 0., 0. }, { 120., 40., 20. }) : box({ 5., 5., 20. }, { 15., 15., 30. })); };
+        Linked       p;
+        ModelObject *object = p.add("l_a", "a.stl", shape(35.));
+        if (kind == Kind::Cut)
+            p.cut(object);
+        if (kind == Kind::Split)
+            p.project.split(object);
+        Result out { 0., {}, {}, 0 };
+        for (const ModelObject *o : p.project.model.objects)
+            for (ModelVolume *v : o->volumes) {
+                if (paint)
+                    paint_all(*v);
+                out.names += (out.names.empty() ? "" : ", ") + (o->volumes.size() == 1 ? o->name : v->name);
+            }
+        const auto r = p.run({ p.update("l_a", "a.stl", moved(shape(edited ? 36. : 35.), by)) }, { answer, WhenUnsure::Apply });
+        INFO(r[0].message);
+        CHECK(r[0].status == (edited || by != Vec3d::Zero() ? LinkStatus::Updated : LinkStatus::Unchanged));
+        double all = 0.;
+        for (const ModelObject *o : p.project.model.objects)
+            for (const ModelVolume *v : o->volumes) {
+                out.painted += area_of(v->supported_facets.get_facets(*v, EnforcerBlockerType::ENFORCER));
+                all += area_of(v->mesh().its);
+            }
+        out.painted /= all;
+        for (const std::string &w : r[0].warnings) {
+            out.warnings += w + " | ";
+            out.told += w.find("aint") != std::string::npos;
+        }
+        return out;
+    };
+    const Result still = run(Vec3d::Zero(), true);
+    CHECK(still.painted > (edited ? 0.85 : 0.9999)); // a new surface has none
+    CHECK(still.told == 0);
+    const Vec3d by = GENERATE(Vec3d(0., 0., 5.), Vec3d(0., 30., 0.));
+    INFO("by " << by.transpose());
+    CHECK(run(by, false).told == 0);
+    const Result after = run(by, true);
+    INFO(after.warnings);
+    CHECK(after.told == 1);
+    CHECK(after.warnings.find("Paint may be missing on " + after.names + ", as the part seems to have moved in its CAD file. Please check it.") != std::string::npos);
+    // The paint is looked for where the old surface was on the plate, for a cut part where it was to the cut.
+    const bool lost = (kind == Kind::Whole && answer == WhenMoved::Follow) || (kind == Kind::Cut && answer == WhenMoved::Stay);
+    std::printf("kind %d, edited %d, %s, by %g %g: %.0f%% painted, without a move %.0f%%\n", int(kind), int(edited), answer == WhenMoved::Stay ? "stays" : "goes along", by.y(), by.z(), 100. * after.painted, 100. * still.painted);
+    if (lost)
+        CHECK(after.painted < 0.6);
+    else
+        CHECK(after.painted == Approx(still.painted).margin(0.005)); // where paint ends a triangle is split down to a part of a millimeter
+}
+
 TEST_CASE("Pieces of the linked part in a cut that cannot be repeated stop the update, or stay and are named, which was a refusal before", "[recut][links][names][not_this][contour]")
 {
     // The linked part is there twice. One is cut by a plane. The other one is in an object with a part that is another one,
@@ -3873,6 +4100,198 @@ TEST_CASE("A look at the links leaves the project as it is", "[recut][links][rem
     }
     const bool same_as_before = all() == before; // too long to print
     CHECK(same_as_before);
+}
+
+TEST_CASE("A second look works nothing out again, also with many links without a part beside many other parts", "[recut][links][remember][count]")
+{
+    // Each link keeps a file with two bodies, so each part can be one of them: a question for each pair.
+    constexpr int Links = 110, Parts = 110;
+    const auto    folder = test_folder();
+    Model         model;
+    model.set_backup_path((folder / "project").string());
+    const boost::filesystem::path aux = model.get_auxiliary_file_temp_path();
+    boost::filesystem::create_directories(aux / CR::LinkSources);
+    const std::string file = (aux / CR::LinkSources / "l_0.stl").string();
+    REQUIRE(CR::write_solid(file, box({ 0., 0., 0. }, { 5., 5., 5. }) + box({ 20., 0., 0. }, { 26., 5., 5. })));
+    json data = { { "schema", CR::LinkSchema }, { "links", json::array() } };
+    for (int i = 0; i < Links; ++i) {
+        const std::string name = "l_" + std::to_string(i) + ".stl";
+        if (i > 0)
+            boost::filesystem::copy_file(file, aux / CR::LinkSources / name);
+        data["links"].push_back({ { "id", "l_" + std::to_string(i) }, { "mesh_file", "a" + std::to_string(i) + ".stl" }, { "applied", { { "src_entry", "Auxiliaries/Onshape/src/" + name } } } });
+    }
+    REQUIRE(CR::write_link_file(model, data.dump()));
+    for (int i = 0; i < Parts; ++i) {
+        ModelObject *object = model.add_object();
+        ModelVolume *volume = object->add_volume(TriangleMesh(its_make_cube(7. + 0.1 * i, 9., 9.)));
+        object->add_instance();
+        object->name = volume->name = "Part " + std::to_string(i);
+    }
+    const CR::Journal journal;
+    const Look        first(model, journal), second(model, journal);
+    std::printf("%d links, %d parts: %zu answers for the first look, %zu for the second\n", Links, Parts, first.work, second.work);
+    CHECK(first.state.without_part.size() == size_t(Links));
+    CHECK(first.work >= size_t(Links) * size_t(Parts));
+    CHECK(second.work == 0);
+    CHECK(second.state.without_part == first.state.without_part);
+    boost::system::error_code ec;
+    boost::filesystem::remove_all(folder, ec);
+}
+
+TEST_CASE("A long list of parts that are not of a link is read a few times, and not once for each guid, part or link", "[recut][links][not_this][count]")
+{
+    constexpr int Guids = 3000, Links = 100, Parts = 100;
+    Linked        p;
+    Model &       model = p.project.model;
+    ModelObject * object = p.add("l_a", "a.stl", block());
+    json          data   = json::parse(p.links), &list = data["links"][0]["bind"]["not_this"] = json::array();
+    for (int i = 0; i < Guids; ++i)
+        list.push_back("No-" + std::to_string(i));
+    list.push_back("NO-7"); // as it was
+    list.push_back(5);
+    const auto now = [&] { return json::parse(p.links)["links"][0]["bind"]["not_this"]; };
+    p.links        = data.dump();
+    const auto read = [&](const char *what, const auto &work) {
+        const size_t before = CR::guids_read();
+        work();
+        const size_t times = CR::guids_read() - before;
+        std::printf("%s: %zu guids read, the list has %zu, limit 10 times\n", what, times, list.size());
+        INFO(what);
+        CHECK(times > 0);
+        CHECK(times <= 10 * list.size());
+    };
+    SECTION("an entry takes the place of another one")
+    {
+        std::string error;
+        json        fresh = entry("l_a", "a.stl", "m2");
+        SECTION("that has no list") {}
+        SECTION("that has a list, too") { fresh["bind"]["not_this"] = { "no-1", "new" }; }
+        const bool own = fresh.contains("bind") && fresh["bind"].contains("not_this");
+        read("a new entry", [&] { REQUIRE(CR::set_link(model, p.project.recipe.journal, p.links, fresh.dump(), { 0 }, "p_1", error)); });
+        json want = list;
+        if (own) {
+            want = json::array({ "no-1", "new" });
+            for (int i = 0; i < Guids; ++i)
+                if (i != 1)
+                    want.push_back("No-" + std::to_string(i));
+        }
+        const bool as_wanted = now() == want; // too long to print
+        CHECK(as_wanted);
+    }
+    SECTION("an update")
+    {
+        std::vector<CR::LinkResult> r;
+        read("an update", [&] { r = p.run({ p.update("l_a", "a.stl", block(44.)) }); });
+        CHECK(r[0].status == LinkStatus::Updated);
+        const bool as_it_was = now() == list;
+        CHECK(as_it_was);
+    }
+    SECTION("a look at many parts of the name, and many links")
+    {
+        for (int i = 1; i < Parts; ++i) {
+            ModelObject *copy = model.add_object(*object);
+            copy->volumes[0]->set_part_guid(i % 2 ? "no-" + std::to_string(i) : "other-" + std::to_string(i));
+        }
+        for (int i = 1; i < Links; ++i)
+            data["links"].push_back({ { "id", "l_" + std::to_string(i) }, { "mesh_file", "b" + std::to_string(i) + ".stl" } });
+        p.links = data.dump();
+        std::vector<CR::LinkedVolume> found;
+        read("a look", [&] { found = CR::find_all_links(model, p.project.recipe.journal, p.links); });
+        CHECK(found.size() == size_t(1 + (Parts - 1) / 2)); // the copies have the same shape
+    }
+}
+
+TEST_CASE("Of two links with one id the last one says what is not of it", "[recut][links][not_this]")
+{
+    const auto link = [](const char *id, const json &no, const json &yes) { return json { { "id", id }, { "mesh_file", "a.stl" }, { "bind", { { "not_this", no }, { "guids", yes } } } }; };
+    json       data = { { "schema", CR::LinkSchema }, { "links", { link("x", { "A", "b" }, { "g1" }), link("y", { "a", "" }, { "g1" }), link("x", { "c", "B", 5 }, { "g2" }), link("x", { "B" }, { "g3" }) } } };
+    CR::Journal journal;
+    using Lists = std::map<std::string, std::set<std::string>>;
+    for (int again = 0; again < 2; ++again) {
+        CR::name_links(journal, data.dump());
+        CHECK((journal.not_this == Lists { { "a", { "y" } }, { "b", { "x" } } }));
+        CHECK((journal.bound == Lists { { "g1", { "x", "y" } }, { "g2", { "x" } }, { "g3", { "x" } } }));
+    }
+    // An update writes the first of them, and then that one says it.
+    Linked p;
+    p.add("l_a", "a.stl", block());
+    json   twice = json::parse(p.links);
+    twice["links"].push_back(twice["links"][0]);
+    twice["links"][0]["bind"]["not_this"] = { "first", "both" };
+    twice["links"][1]["bind"]["not_this"] = { "both", "second" };
+    p.links = twice.dump();
+    CR::name_links(p.project.recipe.journal, p.links);
+    CHECK((p.project.recipe.journal.not_this == Lists { { "both", { "l_a" } }, { "second", { "l_a" } } }));
+    REQUIRE(p.run({ p.update("l_a", "a.stl", block(44.)) })[0].status == LinkStatus::Updated);
+    CHECK((p.project.recipe.journal.not_this == Lists { { "both", { "l_a" } }, { "first", { "l_a" } } }));
+}
+
+TEST_CASE("The splits of many updates are looked for in one list of the parts", "[recut][links][split][count]")
+{
+    // Each link has a file with two bodies and one part that was not split.
+    constexpr int Parts = 40;
+    const auto    looks = [&](int updates_of) {
+        Linked                      p;
+        std::vector<CR::LinkUpdate> updates;
+        const auto                  folder = test_folder();
+        boost::filesystem::create_directories(folder);
+        for (int i = 0; i < Parts; ++i) {
+            const indexed_triangle_set mesh = its_make_cube(5., 5., 5.);
+            indexed_triangle_set       two  = mesh;
+            its_merge(two, moved(its_make_cube(6. + 0.1 * i, 6., 6.), Vec3d(20., 0., 0.)));
+            const std::string          id = "l_" + std::to_string(i), file = "a" + std::to_string(i) + ".stl";
+            p.add(id, file, two);
+            if (i < updates_of) {
+                updates.push_back(p.update(id, file, two));
+                updates.back().old_file = (folder / file).string();
+                REQUIRE(CR::write_solid(updates.back().old_file, two));
+            }
+        }
+        const size_t before = CR::looked_at();
+        CHECK(CR::record_link_splits(p.project.model, p.project.recipe, p.links, updates, folder.string()).empty());
+        const size_t out = CR::looked_at() - before;
+        boost::system::error_code ec;
+        boost::filesystem::remove_all(folder, ec);
+        return out;
+    };
+    const size_t none = looks(0), one = looks(1), many = looks(Parts);
+    std::printf("looks at %d parts for their splits: %zu for no update, %zu for one, %zu for all\n", Parts, none, one, many);
+    CHECK(one >= size_t(Parts));
+    // The list once. That each part can be a body of each file is asked for each update.
+    CHECK(many <= one + size_t(Parts) * size_t(Parts));
+}
+
+TEST_CASE("What was asked for last is remembered, and no more than twice as much as wanted", "[recut][links][remember]")
+{
+    constexpr int         Most = 5;
+    CR::Answers<int, int> known(Most);
+    int                   worked = 0;
+    const auto            ask    = [&](int key) {
+        const int out = known.get(key, [&] { return ++worked, key * 10; });
+        CHECK(out == key * 10);
+        CHECK(known.size() <= size_t(2 * Most));
+    };
+    // The same ones again and again, wherever the room was used up before.
+    for (int before = 0; before < 3 * Most; ++before) {
+        INFO(before << " others before");
+        for (int i = 0; i < before; ++i)
+            ask(1000 * (before + 1) + i);
+        for (int key = 1; key <= Most; ++key)
+            ask(key);
+        const int first = worked;
+        for (int look = 0; look < 5; ++look)
+            for (int key = 1; key <= Most; ++key)
+                ask(key);
+        CHECK(worked == first);
+    }
+    // One that is asked for in between stays, however many others come.
+    ask(7);
+    const int first = worked;
+    for (int i = 0; i < 100; ++i) {
+        ask(1000000 + i);
+        ask(7);
+    }
+    CHECK(worked == first + 100);
 }
 
 TEST_CASE("What is remembered of the links follows each change", "[recut][links][remember]")

@@ -277,8 +277,9 @@ TEST_CASE("Large meshes count for more than their points and triangles", "[onsli
 TEST_CASE("Every reason of the cuts has a level", "[onslicer][policy]")
 {
     // These are about a call and not about a project. A new reason has to go here or into cut_reasons().
+    // PaintTooDeep is about a piece, but the tool never gets it: options_of() sets keeps_paint off, as refresh_cuts() looks at the paint itself.
     using R = Recut::Reason;
-    const std::set<R> about_the_call{ R::SourceNotFound, R::PlaneNotRigid, R::NothingToRefresh, R::Unchanged, R::PlanOutdated, R::PlanRefused, R::Canceled, R::RecordNotStored, R::RecordFull };
+    const std::set<R> about_the_call{ R::SourceNotFound, R::PlaneNotRigid, R::NothingToRefresh, R::Unchanged, R::PlanOutdated, R::PlanRefused, R::Canceled, R::RecordNotStored, R::RecordFull, R::PaintTooDeep };
     const Json        levels = Policy().to_json()["levels"];
     int               known  = 0;
     for (int i = 0; std::string(Recut::to_string(R(i))) != "unknown"; ++i, ++known) {

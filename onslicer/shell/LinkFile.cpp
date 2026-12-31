@@ -1,10 +1,12 @@
 #include "LinkFile.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <iterator>
 #include <optional>
 #include <set>
 
+#include <boost/algorithm/string/case_conv.hpp>
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/filesystem/operations.hpp>
 #include <boost/nowide/fstream.hpp>
@@ -74,18 +76,23 @@ std::string link_trouble_key(LinkTrouble trouble, const std::string &project, co
     return std::to_string(int(trouble)) + "\n" + project + "\n" + link_data;
 }
 
+static std::atomic<size_t> s_noes_read { 0 };
+size_t noes_read() { return s_noes_read; }
+
 // Which parts belong to a link: the program writes these three anew for the parts that it adds.
 static bool is_about_parts(const std::string &key) { return key == "guids" || key == "pieces" || key == "object_names"; }
 
-// The same value; guids may be written in either case.
-static bool is_same(const json &a, const json &b)
+// Equal for the same value; guids may be written in either case.
+static json key_of(const json &value)
 {
-    return a.is_string() && b.is_string() ? boost::algorithm::iequals(a.get<std::string>(), b.get<std::string>()) : a == b;
+    ++s_noes_read;
+    return value.is_string() ? json(boost::algorithm::to_upper_copy(value.get<std::string>())) : value;
 }
 
 // Puts what else `link` has in "bind" into the entry, also fields that this version does not know. A field that the entry has
-// stays as it is, but not_this gets the guids that it does not have yet.
-static void take_over_bind(json &entry, const json &link)
+// stays as it is, but not_this gets the guids that it does not have yet. `known`: what not_this of the entry has, as soon as it is
+// needed. The lists can have any length, and many links can go for one entry.
+static void take_over_bind(json &entry, const json &link, std::optional<std::set<json>> &known)
 {
     if (!entry.is_object() || !link.contains("bind") || !link["bind"].is_object())
         return;
@@ -97,10 +104,16 @@ static void take_over_bind(json &entry, const json &link)
             bind = json::object();
         if (!bind.contains(key))
             bind[key] = value;
-        else if (json &list = bind[key]; key == "not_this" && list.is_array() && value.is_array())
+        else if (json &list = bind[key]; key == "not_this" && list.is_array() && value.is_array()) {
+            if (!known) {
+                known.emplace();
+                for (const json &one : list)
+                    known->insert(key_of(one));
+            }
             for (const json &one : value)
-                if (std::none_of(list.begin(), list.end(), [&one](const json &other) { return is_same(one, other); }))
+                if (known->insert(key_of(one)).second)
                     list.push_back(one);
+        }
     }
 }
 
@@ -139,9 +152,10 @@ Dropped drop_replaced_links(const boost::filesystem::path &link_file, std::vecto
     for (std::string &text : entries) {
         json              entry = parse_json(text);
         const std::string key   = text_at(entry, "request_key");
+        std::optional<std::set<json>> known;
         for (const json &link : links)
             if (replaced(link) && text_at(link, "request_key") == key)
-                take_over_bind(entry, link);
+                take_over_bind(entry, link, known);
         if (!entry.is_discarded())
             text = entry.dump(-1, ' ', false, json::error_handler_t::replace);
     }

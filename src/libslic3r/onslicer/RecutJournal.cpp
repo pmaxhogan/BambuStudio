@@ -48,6 +48,7 @@ const char *to_string(Reason reason)
     case Reason::PieceEdited: return "piece-edited";
     case Reason::PieceAmbiguous: return "piece-ambiguous";
     case Reason::PieceMissing: return "piece-missing";
+    case Reason::PaintTooDeep: return "paint-too-deep";
     case Reason::OlderPlace: return "older-place";
     case Reason::PartIdsLost: return "part-ids-lost";
     case Reason::FoundByShape: return "found-by-shape";
