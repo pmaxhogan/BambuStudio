@@ -350,7 +350,8 @@ bool Planner::is_version(int solid, int version, const indexed_triangle_set &fil
 // All pieces of one part that went into its first cut belong together, as their halves have to fit. When one of them comes from a cut
 // that cannot be repeated, all of them stay as they are and are named, and the other copies of the part are updated. Without another
 // copy, cut or whole, nothing changes here, and the plan is refused. So it is, too, when a cut or split of any of them was read off its
-// pieces: each piece got a record of its own then, and nothing says which of them are of one copy.
+// pieces: each piece got a record of its own then, and nothing says which of them are of one copy. The same goes for parts that hold only some
+// bodies of the file: they went into their cuts one by one.
 void Planner::leave_copies(const std::set<int> &solids, const indexed_triangle_set &mesh, bool whole_copy)
 {
     const Journal &journal = recipe.journal;
@@ -370,7 +371,7 @@ void Planner::leave_copies(const std::set<int> &solids, const indexed_triangle_s
         if (is_mine(l)) {
             if (l.match.how == Match::How::Ambiguous)
                 return; // nobody can say which copy it is of
-            if (was_inferred(l))
+            if (was_inferred(l) || !journal.solids[root_solid(journal, l.match.op, l.match.output)].whole_file)
                 return;
             if (const std::optional<Reason> why = not_repeatable(l))
                 copies.try_emplace(copy_of(l), Stays { *why, { l.match.op, l.match.output }, {} });
