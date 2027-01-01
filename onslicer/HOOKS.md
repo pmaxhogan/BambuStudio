@@ -88,6 +88,7 @@ function of the app that may open one, such as load_project(), save_project() or
 | src/slic3r/GUI/GUI_App.cpp | GUI_App::init_app_config | `SetAppDisplayName("Onslicer")` after `SetAppName` | The menu says Hide and Quit Onslicer. The app name, which folders and files go by, stays. |
 | src/slic3r/GUI/GUI_App.cpp | GUI_App::load_language | "Onslicer" in the message and title of a language that cannot be switched to | Plain literals do not pass through onslicer/theme/names.txt. |
 | src/slic3r/GUI/GUI_App.cpp | GUI_App::on_init_inner | title "Onslicer" of the question about the certificate store | The same. |
+| src/slic3r/GUI/GUI_App.cpp | s_get_log_enc_opts | `enc_type` is `LOG_ENC_NONE` | The fork's log files are plain text. |
 | src/slic3r/GUI/GUI_ObjectList.cpp | ObjectList::split | `{ Onslicer::SplitRecorder record(...); volume->split(filament_cnt, scale_det); }` | Around the upstream call. Records which body of the file each part is, so that "Reload from disk" works after "Split to parts". |
 | src/slic3r/GUI/Gizmos/GLGizmoAdvancedCut.cpp | GLGizmoAdvancedCut::perform_cut | `Onslicer::note_cut(...)` | Before apply_connectors_in_model(), which uses up the connectors. Only the gizmo knows the plane, the groove and the connectors. |
 | src/slic3r/GUI/Gizmos/GLGizmoAdvancedCut.cpp | GLGizmoAdvancedCut::render_cut_plane_input_window | `Onslicer::explain_cut(*m_imgui);` | Right after the block of the button "Perform cut", which it asks about. The tooltip says that the project file keeps the original shape of the whole part. |

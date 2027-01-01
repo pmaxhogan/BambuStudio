@@ -1,8 +1,8 @@
 #ifndef ONSLICER_PLAIN_LOG_HPP
 #define ONSLICER_PLAIN_LOG_HPP
 
-// The fork's own log, <settings folder>/log/onslicer-app.log. Upstream encrypts its log for its own support, so nobody
-// here can read it. One line per event, with the local time and the process id. For few and important events only.
+// The fork's own log, <settings folder>/log/onslicer-app.log. One line per event, with the local time and the process
+// id. For few and important events only.
 
 #include <string>
 
