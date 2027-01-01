@@ -6,6 +6,7 @@
 #include <wx/stattext.h>
 #include <wx/webview.h>
 
+#include "libslic3r_version.h"
 #include "slic3r/GUI/GUI_App.hpp"
 #include "slic3r/GUI/I18N.hpp"
 #include "slic3r/GUI/Widgets/WebView.hpp"
@@ -14,10 +15,13 @@
 #include "onslicer/process/Guard.hpp"
 #include "onslicer/shell/Bridge.hpp"
 #include "onslicer/shell/PlainLog.hpp"
+#include "onslicer/shell/UserAgent.hpp"
 
 namespace Slic3r { namespace GUI { namespace Onslicer {
 
 static const char *const SITE = "onshape.com";
+// The name of this app in the user agent of the window.
+static const char *const OWN_NAME = "Onslicer/" SLIC3R_VERSION " (fork of Bambu Studio " SLIC3R_VERSION ")";
 
 WebCheckDialog::WebCheckDialog(wxWindow *parent, const std::string &url, const std::string &cookie, Done done)
     : wxDialog(parent, wxID_ANY, "Onshape", wxDefaultPosition, wxDefaultSize, wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER)
@@ -40,7 +44,8 @@ WebCheckDialog::WebCheckDialog(wxWindow *parent, const std::string &url, const s
         // frames in it, with nothing to tell them apart, and the check may use frames of another site.
         m_browser->Bind(wxEVT_WEBVIEW_NAVIGATED, [this](wxWebViewEvent &) { safely([this] { on_page(); }); });
         // Only now is the web view there on Windows, and with it the cookies.
-        m_browser->Bind(wxEVT_WEBVIEW_LOADED, [this](wxWebViewEvent &) { safely([this] { begin(); }); });
+        // Later, because begin() asks the web view, which is not done from inside its own event.
+        m_browser->Bind(wxEVT_WEBVIEW_LOADED, [this](wxWebViewEvent &) { CallAfter([this] { safely([this] { begin(); }); }); });
     }
     SetSizer(sizer);
     SetSize(FromDIP(wxSize(800, 700)));
@@ -63,9 +68,11 @@ void WebCheckDialog::safely(const std::function<void()> &action)
 // Loads the check, once the empty first page is there.
 void WebCheckDialog::begin()
 {
-    if (m_begun)
+    if (m_begun || !m_done) // the window can be closed already
         return;
     m_begun = true;
+    if (m_browser != nullptr && !name_view())
+        return;
     // A cookie from an earlier check is no longer good enough, otherwise this window would not be here.
     std::weak_ptr<bool> alive = m_alive;
     delete_cookie(m_browser, m_cookie, SITE, [this, alive] {
@@ -76,6 +83,37 @@ void WebCheckDialog::begin()
             m_loading = true;
         });
     });
+}
+
+// Onshape is told the name of this app: a new web view has the official app's words in its user agent. Comes before the
+// first page of Onshape. False when the window was closed meanwhile.
+bool WebCheckDialog::name_view()
+{
+    // Windows: a user agent that was set before the web view was there is set now, and not later in the place of ours.
+    m_browser->GetClientSize();
+    std::string user_agent;
+    if (!ask_name(user_agent))
+        return false;
+    m_browser->SetUserAgent(wxString::FromUTF8(user_agent));
+    return true;
+}
+
+// The user agent of the window with the name of this app. Other work of the app runs while the web view is asked: false
+// when the window was closed meanwhile, and the window is gone then.
+bool WebCheckDialog::ask_name(std::string &user_agent)
+{
+    const std::weak_ptr<bool> alive = m_alive;
+    m_asking = true;
+    const wxString text = Slic3r::Onslicer::window_loop([this] { return m_browser->GetUserAgent(); });
+    if (alive.expired())
+        return false;
+    m_asking = false;
+    if (!m_done) { // the user closed the window meanwhile, so the check has its answer
+        Destroy();
+        return false;
+    }
+    user_agent = Slic3r::Onslicer::own_user_agent(into_u8(text), OWN_NAME);
+    return true;
 }
 
 void WebCheckDialog::on_page()
@@ -125,19 +163,8 @@ void WebCheckDialog::finish(const std::string &value)
         return;
     m_timer.Stop();
     std::string user_agent;
-    if (m_browser != nullptr && !value.empty()) {
-        const std::weak_ptr<bool> alive = m_alive; // other work runs in window_loop()
-        m_asking = true;
-        const wxString text = Slic3r::Onslicer::window_loop([this] { return m_browser->GetUserAgent(); });
-        if (alive.expired())
-            return;
-        m_asking = false;
-        if (!m_done) { // the user closed the window meanwhile, so the check has its answer
-            Destroy();
-            return;
-        }
-        user_agent = into_u8(text);
-    }
+    if (m_browser != nullptr && !value.empty() && !ask_name(user_agent))
+        return;
     const Done done = std::move(m_done);
     m_done          = nullptr;
     Hide();

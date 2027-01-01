@@ -26,6 +26,8 @@ public:
 private:
     void safely(const std::function<void()> &action); // for what wxWidgets calls: when it fails, the check is over
     void begin();
+    bool name_view();
+    bool ask_name(std::string &user_agent);
     void on_page();
     void look();
     void finish(const std::string &value);

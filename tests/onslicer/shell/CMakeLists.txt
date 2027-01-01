@@ -12,6 +12,7 @@ add_executable(onslicer_shell_tests
     test_test_script.cpp
     test_trouble.cpp
     test_update_notice.cpp
+    test_user_agent.cpp
     test_user_names.cpp
     test_web_hooks.cpp
     test_while_open.cpp
