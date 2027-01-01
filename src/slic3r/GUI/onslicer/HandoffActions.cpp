@@ -51,6 +51,12 @@ std::optional<std::string> installed(Target target) { return find_target(this_co
 
 wxString name_of(Target target) { return from_u8(display_name(target)); }
 
+bool bambu_printer()
+{
+    PresetBundle *bundle = wxGetApp().preset_bundle;
+    return !bundle || bundle->printers.get_edited_preset().is_bbl_vendor_preset(bundle);
+}
+
 void show_message(wxWindow *parent, const wxString &text, long style)
 {
     MessageDialog dialog(parent, text, SLIC3R_APP_FULL_NAME, style | wxOK);
@@ -208,12 +214,13 @@ wxString sent_but(Target target)
 
 } // namespace
 
-void send_to(Plater *plater, bool all_plates)
+bool send_to(Plater *plater, bool all_plates)
 {
+    if (prints_here()) return false;
     // Upstream's own check of the version, before anything is sent. The hooks stand above upstream's call. It can open a
     // window of the app, so it stands before the guard.
     if (!wxGetApp().check_send_print_version_policy())
-        return;
+        return true;
     Target target = Target::Ask;
     bool   opened = false; // a sliced file or G-code opened for viewing: there is no project
     guarded_handoff([&](bool &started) {
@@ -234,6 +241,7 @@ void send_to(Plater *plater, bool all_plates)
             open_file(plater, target, *app, file, name, started);
     }, [&](bool started) { tell_later(plater, started ? sent_but(target) : opened ? _L("The file was not sent. No print was started. It is still open here.") :
                                                                                          _L("The sliced file was not sent. No print was started. Your project is still open.")); });
+    return true;
 }
 
 void open_project_in_studio(Plater *plater)
@@ -264,21 +272,25 @@ void open_project_in_studio(Plater *plater)
     });
 }
 
-void explain_no_print(wxWindow *parent)
+bool explain_no_print(wxWindow *parent)
 {
+    if (prints_here()) return false;
     guarded("the message that nothing is printed", [&] {
         show_message(parent, wxString::Format(_L("%s does not start prints. Use the official Bambu Studio or Bambu Handy for this one."), SLIC3R_APP_FULL_NAME), wxICON_INFORMATION);
     });
+    return true;
 }
 
 bool no_print(wxString &error_message)
 {
+    if (prints_here()) return false;
     error_message = wxString::Format(_L("%s does not start prints, and a calibration is a print. Run it in the official Bambu Studio."), SLIC3R_APP_FULL_NAME);
     return true;
 }
 
 wxString send_label(bool all_plates)
 {
+    if (prints_here()) return all_plates ? _L("Print all") : _L("Print plate");
     const Target target = target_setting();
     if (target == Target::Ask)
         return all_plates ? _L("Send all to ...") : _L("Send to ...");
@@ -288,13 +300,22 @@ wxString send_label(bool all_plates)
 void update_send_label()
 {
     MainFrame *window = wxGetApp().mainframe;
-    if (window->m_print_select != MainFrame::ePrintPlate && window->m_print_select != MainFrame::ePrintAll) return;
+    const int  selected = window->m_print_select;
+    const bool here = prints_here(), sends = selected == MainFrame::ePrintPlate || selected == MainFrame::ePrintAll;
+    const bool exports = selected == MainFrame::eExportGcode || selected == MainFrame::eExportSlicedFile || selected == MainFrame::eExportAllSlicedFile;
+    // The other menu does not have this action, or not for this printer. So it begins as with a new printer.
+    if (here ? sends && !bambu_printer() : !sends && !exports) {
+        window->m_print_enable = true; // else it is not looked at again
+        return window->set_print_button_to_default(here ? MainFrame::eSendGcode : MainFrame::ePrintPlate);
+    }
+    if (!sends) return;
     window->m_print_btn->SetLabel(send_label(window->m_print_select == MainFrame::ePrintAll));
     window->Layout();
 }
 
-void show_send_menu(wxWindow *parent, wxWindow *button, bool bambu_printer, std::function<void(int, const wxString &)> select)
+bool show_send_menu(wxWindow *parent, wxWindow *button, bool bambu_printer, std::function<void(int, const wxString &)> select)
 {
+    if (prints_here()) return false;
     guarded("opening the menu for sending", [&] {
         SidePopup *menu = new SidePopup(parent);
         auto add = [&](int type, const wxString &label) {
@@ -320,6 +341,7 @@ void show_send_menu(wxWindow *parent, wxWindow *button, bool bambu_printer, std:
         }
         menu->Popup(button);
     }, [&](const std::string &) { tell_later(parent, _L("The menu could not be opened.")); });
+    return true;
 }
 
 wxSizer *create_target_row(wxWindow *parent, std::function<void()> changed)

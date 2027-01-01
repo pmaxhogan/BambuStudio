@@ -652,11 +652,16 @@ TEST_CASE("Another app for sending changes the text of the button, not what it d
     const size_t begin = actions.find("\nvoid update_send_label()");
     REQUIRE(begin != std::string::npos);
     const std::string body = actions.substr(begin, actions.find("\n}\n", begin) - begin);
-    CHECK(body.find("if (window->m_print_select != MainFrame::ePrintPlate && window->m_print_select != MainFrame::ePrintAll) return;") != std::string::npos);
+    // An action that only the other menu has goes back to the first one. Nothing else changes what the button does.
+    CHECK(body.find("sends = selected == MainFrame::ePrintPlate || selected == MainFrame::ePrintAll;") != std::string::npos);
+    const size_t other = body.find("    if (here ? sends && !bambu_printer() : !sends && !exports) {\n"), end = body.find("\n    }\n", other);
+    REQUIRE(other != std::string::npos);
+    CHECK(body.find("return window->set_print_button_to_default(here ? MainFrame::eSendGcode : MainFrame::ePrintPlate);", other) < end);
+    CHECK(body.find("    if (!sends) return;\n") > end);
     CHECK(body.find("window->m_print_btn->SetLabel(send_label(window->m_print_select == MainFrame::ePrintAll));") != std::string::npos);
     CHECK(body.find("guarded(") == std::string::npos); // save_target() tells the user what does not work here
     CHECK(body.find("m_print_select = ") == std::string::npos);
-    CHECK(body.find("m_print_enable") == std::string::npos);
+    CHECK(body.find("m_print_enable", end) == std::string::npos);
 }
 
 TEST_CASE("The windows of the fork name the menu as it is, and keep their borders", "[handoff][update_texts]")

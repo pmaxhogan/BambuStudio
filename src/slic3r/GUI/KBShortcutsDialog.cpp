@@ -10,6 +10,7 @@
 #include "wxExtensions.hpp"
 #include "MainFrame.hpp"
 #include <wx/notebook.h>
+#include "onslicer/handoff/NoPrint.hpp" // fork code
 
 namespace Slic3r {
 namespace GUI {
@@ -183,7 +184,7 @@ void KBShortcutsDialog::fill_shortcuts()
             // Slice plate
             { ctrl + "R", L("Slice plate")},
             // Send to Print
-            { ctrl+ "Shift+G", L("Send plate to Bambu Studio or Bambu Connect")}, // fork code
+            { ctrl+ "Shift+G", Slic3r::Onslicer::prints_here() ? L("Print plate") : L("Send plate to Bambu Studio or Bambu Connect")}, // fork code
 
             // Edit
             { ctrl + "X", L("Cut") },

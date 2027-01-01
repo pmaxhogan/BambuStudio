@@ -2462,16 +2462,16 @@ wxBoxSizer* MainFrame::create_side_tools()
 
     m_print_option_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent& event)
         {
-            // fork code: this menu instead of the one below
+            // fork code: this menu instead of the one below, unless this app prints
             PresetBundle *bundle = wxGetApp().preset_bundle;
-            return Onslicer::show_send_menu(this, m_print_btn, !bundle || bundle->printers.get_edited_preset().is_bbl_vendor_preset(bundle),
+            if (Onslicer::show_send_menu(this, m_print_btn, !bundle || bundle->printers.get_edited_preset().is_bbl_vendor_preset(bundle),
                 [this](int type, const wxString &label) {
                     m_print_btn->SetLabel(label);
                     m_print_select = type;
                     m_print_enable = get_enable_print_status();
                     m_print_btn->Enable(m_print_enable);
                     Layout();
-                });
+                })) return;
             SidePopup* p = new SidePopup(this);
 
             if (wxGetApp().preset_bundle
@@ -4674,7 +4674,7 @@ void MainFrame::on_config_changed(DynamicPrintConfig* config) const
 
 void MainFrame::set_print_button_to_default(PrintSelectType select_type)
 {
-    if (select_type == eSendGcode) select_type = ePrintPlate; // fork code
+    if (select_type == eSendGcode && !Onslicer::prints_here()) select_type = ePrintPlate; // fork code
     if (select_type == PrintSelectType::ePrintPlate) {
         m_print_btn->SetLabel(Onslicer::send_label(false)); // fork code
         m_print_select = ePrintPlate;

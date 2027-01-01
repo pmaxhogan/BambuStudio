@@ -132,8 +132,8 @@ TEST_CASE("What the rest of the app calls runs under the guard", "[handoff][hand
     CHECK(update.find("void finish_update() { guarded(") != std::string::npos);
     CHECK(starts_guarded(body(update, "    void check(bool by_user)")));
     CHECK(outside_of_guards(body(update, "    void finish()")) == "{m_exiting=true;;;;}");
-    CHECK(starts_guarded(body(handoff, "void explain_no_print(wxWindow *parent)")));
-    CHECK(starts_guarded(body(handoff, "void show_send_menu(")));
+    CHECK(outside_of_guards(body(handoff, "bool explain_no_print(wxWindow *parent)")) == "{if(prints_here())returnfalse;;returntrue;}");
+    CHECK(outside_of_guards(body(handoff, "bool show_send_menu(")) == "{if(prints_here())returnfalse;;returntrue;}");
     CHECK(outside_of_guards(body(handoff, "wxSizer *create_target_row(")) == "{auto*row=newwxBoxSizer(wxHORIZONTAL);;returnrow;}");
     CHECK(places(handoff, "fill_target_row(").size() == 2); // itself and the one call
 }
@@ -143,8 +143,9 @@ TEST_CASE("What the rest of the app calls runs under the guard", "[handoff][hand
 TEST_CASE("Functions of the app that open windows stand outside of the guards", "[handoff][handlers]")
 {
     const std::string update = read(UPDATE), handoff = read(HANDOFF);
-    CHECK(outside_of_guards(body(handoff, "void send_to(Plater *plater, bool all_plates)")) ==
-          "{if(!wxGetApp().check_send_print_version_policy())return;Targettarget=Target::Ask;boolopened=false;;}");
+    CHECK(outside_of_guards(body(handoff, "bool send_to(Plater *plater, bool all_plates)")) ==
+          "{if(prints_here())returnfalse;if(!wxGetApp().check_send_print_version_policy())returntrue;Targettarget=Target::Ask;boolopened=false;;"
+          "returntrue;}");
     CHECK(places(handoff, "check_send_print_version_policy()").size() == 1);
     CHECK(body(handoff, "void open_project_in_studio(Plater *plater)").find("    }, [&] { return plater->save_project() == wxID_YES; },\n") != std::string::npos);
     CHECK(places(handoff, "save_project()").size() == 1);
@@ -231,7 +232,7 @@ TEST_CASE("A message about a failure says only what is known", "[handoff][handle
     // The start of a window that is still open counts, too, until it has lasted.
     CHECK(question.find("{\n        if (m_busy || m_plan || !other_processes_of(this_program()).empty()) return; ") == 0);
     // A sliced file or G-code that is only viewed is no project.
-    const std::string send = body(handoff, "void send_to(Plater *plater, bool all_plates)");
+    const std::string send = body(handoff, "bool send_to(Plater *plater, bool all_plates)");
     CHECK(send.find("opened = plater->only_gcode_mode() || plater->using_exported_file();") < send.find("target = target_setting();"));
     CHECK(send.find("started ? sent_but(target) : opened ? _L(\"The file was not sent. No print was started. It is still open here.\") :") != std::string::npos);
     CHECK(send.find("_L(\"The sliced file was not sent. No print was started. Your project is still open.\")") != std::string::npos);

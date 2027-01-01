@@ -149,8 +149,8 @@ get 0. Never mark a release as a pre-release: the manifest URL would skip it.
 
 ### New upstream code
 
-The fork must never send a print. Upstream can add a new way to print that merges without a conflict, and then no build or
-test shows it. So `onslicer/ci/upstream-review.sh` searches what a new upstream version adds. If it finds something, or if
+The fork must not send a print unless the user chose "Print from this app". Upstream can add a new way to print that
+merges without a conflict, and then no build or test shows it. So `onslicer/ci/upstream-review.sh` searches what a new upstream version adds. If it finds something, or if
 the search fails, the release stays a draft, the run stays green, and one issue per version lists the lines. The app does
 not offer a draft. When the search failed, there is no list, and nothing can be approved until a later search has worked.
 After somebody has looked at every line:

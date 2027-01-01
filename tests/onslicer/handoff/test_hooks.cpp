@@ -56,14 +56,14 @@ void check_hook(const std::string &file, const std::string &head, const std::str
 TEST_CASE("Every action that would print or upload is rerouted", "[handoff][hooks]")
 {
     const std::string plater = "GUI/Plater.cpp";
-    check_hook(plater, "void Plater::priv::on_action_print_plate(SimpleEvent&)", "return Onslicer::send_to(q, false);", "m_select_machine_dlg");
-    check_hook(plater, "void Plater::priv::on_action_print_all(SimpleEvent&)", "return Onslicer::send_to(q, true);", "m_select_machine_dlg");
-    check_hook(plater, "void Plater::priv::on_action_send_to_printer(bool", "return Onslicer::send_to(q, isall);", "m_send_to_sdcard_dlg");
-    check_hook(plater, "void Plater::priv::on_action_send_to_multi_machine(", "return Onslicer::send_to(q, false);", "m_send_multi_dlg");
-    check_hook(plater, "void Plater::priv::on_action_print_plate_from_sdcard(", "return Onslicer::explain_no_print(q);", "m_select_machine_dlg");
-    check_hook(plater, "bool Plater::show_print_queue_dialog(", "Onslicer::explain_no_print(this); return false;", "m_select_machine_dlg");
-    check_hook(plater, "void Plater::send_gcode_legacy(", "return Onslicer::send_to(this, false);", "PrintHostJob");
-    check_hook("GUI/ExtrusionCalibration.cpp", "void ExtrusionCalibration::on_click_cali(", "return Onslicer::explain_no_print(this);", "command_start_extrusion_cali");
+    check_hook(plater, "void Plater::priv::on_action_print_plate(SimpleEvent&)", "if (Onslicer::send_to(q, false)) return;", "m_select_machine_dlg");
+    check_hook(plater, "void Plater::priv::on_action_print_all(SimpleEvent&)", "if (Onslicer::send_to(q, true)) return;", "m_select_machine_dlg");
+    check_hook(plater, "void Plater::priv::on_action_send_to_printer(bool", "if (Onslicer::send_to(q, isall)) return;", "m_send_to_sdcard_dlg");
+    check_hook(plater, "void Plater::priv::on_action_send_to_multi_machine(", "if (Onslicer::send_to(q, false)) return;", "m_send_multi_dlg");
+    check_hook(plater, "void Plater::priv::on_action_print_plate_from_sdcard(", "if (Onslicer::explain_no_print(q)) return;", "m_select_machine_dlg");
+    check_hook(plater, "bool Plater::show_print_queue_dialog(", "if (Onslicer::explain_no_print(this)) return false;", "m_select_machine_dlg");
+    check_hook(plater, "void Plater::send_gcode_legacy(", "if (Onslicer::send_to(this, false)) return;", "PrintHostJob");
+    check_hook("GUI/ExtrusionCalibration.cpp", "void ExtrusionCalibration::on_click_cali(", "if (Onslicer::explain_no_print(this)) return;", "command_start_extrusion_cali");
     check_hook("Utils/CalibUtils.cpp", "void CalibUtils::send_to_print(", "no_print(error_message)) return;", "print_job", 2);
     // Every calibration that is sliced: refused before it writes files of its own.
     for (const std::string later : { "export_gcode(temp_gcode_path", "store_bbs_3mf(" })
@@ -73,6 +73,28 @@ TEST_CASE("Every action that would print or upload is rerouted", "[handoff][hook
         check_hook("Utils/CalibUtils.cpp", "bool CalibUtils::" + fn, "if (!process_and_store_3mf(&model, full_config, params, error_message))\n        return false;", "send_to_print(");
     check_hook("Utils/CalibUtils.cpp", "void CalibUtils::calib_PA(", "no_print(error_message)) return;", "command_start_pa_calibration");
     check_hook("Utils/CalibUtils.cpp", "void CalibUtils::calib_flowrate_X1C(", "no_print(error_message)) return;", "command_start_flow_ratio_calibration");
+}
+
+// The functions behind the hooks need the GUI, so this is read in the source: each asks first, and nothing else opens them.
+TEST_CASE("Every lock asks the one function", "[handoff][hooks]")
+{
+    const std::string actions = read("GUI/onslicer/HandoffActions.cpp");
+    for (const std::string head : { "bool send_to(", "bool explain_no_print(", "bool no_print(", "bool show_send_menu(" }) {
+        INFO(head);
+        const auto found = bodies(actions, head);
+        REQUIRE(found.size() == 1);
+        CHECK(found.front().find("\n{\n    if (prints_here()) return false;\n") == 0);
+        CHECK(found.front().rfind("return false;") == found.front().find("return false;")); // no other way on
+    }
+
+    fs::ifstream      in(fs::path(ONSLICER_SOURCE_DIR) / "onslicer/handoff/NoPrint.cpp", std::ios::binary);
+    std::string       text((std::istreambuf_iterator<char>(in)), {});
+    text.erase(std::remove(text.begin(), text.end(), '\r'), text.end());
+    CHECK(text.find("bool refuse_print(const char *entry)\n{\n    if (prints_here()) return false;\n") != std::string::npos);
+    CHECK(text.find("? false : refuse_print(entry);") != std::string::npos);
+    size_t decided = 0;
+    for (size_t at = text.find("Target::Here"); at != std::string::npos; at = text.find("Target::Here", at + 1)) ++decided;
+    CHECK(decided == 1);
 }
 
 TEST_CASE("The functions that print or upload refuse", "[handoff][hooks]")

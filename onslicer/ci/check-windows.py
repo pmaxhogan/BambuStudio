@@ -45,7 +45,7 @@ PLACES = {  # (file, function, call): how it gets there
     ("OnshapePanel.cpp", "OnshapePanel::test_action", "undo"): TEST_SCRIPT,
     ("OnshapePanel.cpp", "OnshapePanel::test_action", "redo"): TEST_SCRIPT,
     ("UpdateActions.cpp", "quit_for_update", "Close"): "in an event of its own after the handler of the update, between two guards",
-    ("HandoffActions.cpp", "send_to", "check_send_print_version_policy"): "the first line of send_to(), before its guard. The hooks in Plater.cpp "
+    ("HandoffActions.cpp", "send_to", "check_send_print_version_policy"): "in send_to(), before its guard. The hooks in Plater.cpp "
                                                                           "call it from handlers of upstream",
     ("HandoffActions.cpp", "open_project_in_studio", "save_project"): "guarded_handoff_around() runs it between its two guards. The hook in "
                                                                       "MainFrame.cpp calls it from the handler of a menu",
