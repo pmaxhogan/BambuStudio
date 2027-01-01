@@ -66,6 +66,7 @@ struct ReloadFile
     std::vector<int>                 solids; // of the selected pieces, and those that are known to be of the same file
     std::vector<int>                 unsure; // others with a file of this name, selected or not. Nothing tells whether it is the same file: ask
     std::vector<const ModelVolume *> parts;  // the selected pieces
+    std::string                      link {}; // that the solids belong to, when it is one. Two files of it with one path are of one part: RefreshEntry::part
 };
 // Two solids with a file of one name are bodies of one file, or come from two. Two links, or two paths that this computer
 // remembers, tell them apart. The same link, the same path or the same mesh tell that it is one. Each solid is in one place of

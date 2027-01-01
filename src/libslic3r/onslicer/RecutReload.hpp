@@ -104,6 +104,9 @@ struct PiecesFound
 };
 // Measures each volume once.
 PiecesFound find_pieces(const Journal &journal, const std::vector<const ModelVolume *> &volumes);
+// RefreshEntry::whole_copy for a reload of `path`: is one of the selected parts whole and from this file, so that the normal reload
+// brings it there, too? It looks for the file where the normal reload does. When the user would have to pick it, the answer is no.
+bool        has_whole_copy(const Journal &journal, const std::vector<const ModelVolume *> &selected, const std::string &path);
 // Known to the record, also when it was changed or cannot be told from another one. After "split to objects" only the
 // parts without this need record_split().
 bool        is_recorded(const Journal &journal, const ModelVolume &volume);
@@ -153,6 +156,7 @@ std::string describe(const OldPieces &old);
 enum class Ask {
     Nothing,       // no piece comes from these files
     Unchanged,     // tell that nothing changed; the text names copies that are still old
+    Stays,         // nothing to do for the pieces: show the text, which names the copies that stay, and go on with the parts that were never cut
     Apply,         // go ahead
     Confirm,       // show the text and ask
     Choose,        // the part moved in its file: plan with KeepPlane and with FollowPart, show choice(), and ask which

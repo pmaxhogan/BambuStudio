@@ -48,6 +48,7 @@ What came with version 2 is marked (2), what came with version 3 is marked (3).
 | 7 | a part in `bind.not_this` of a link is none of its parts | - |
 | 7 | bodies of a file that share an edge are counted one by one, so `split_from.of` and the numbers in `split_from.bodies[]` can be others than before for such a file; `bodies[]` has several when they are one part | - |
 | 7 | `skipped[]` also has links with nothing updated for the reasons `shared-mesh` and `cut-found-by-shape` | - |
+| 7 | CHANGED: a copy of a part with a cut that cannot be made again no longer stops the update of the other copies. Before, exit 3 with `cut-contour-cut`, `cut-self-check-failed` or `cut-anchor-not-supported`; now that copy is left and the others are updated, exit 6 with the same code as a warning. When the call updates no other copy, it is still exit 3 | - |
 
 Two versions that can do different things never have the same number, once one of them was released. Names of features stay.
 A caller that needs a feature should ask at its start and say plainly when it is missing: an older version ends with exit code 2 for an
@@ -136,13 +137,21 @@ Other reasons still stop the update of a part that is named by guid:
 | cut-too-large | 3 | (7) to repeat the cuts and splits of the part takes too much work, because the mesh has very many triangles or there are very many cuts |
 | nested-part | 3 | components inside of components |
 | cut-piece-edited, cut-piece-ambiguous | 3 | a piece was changed in the app after the cut, or two pieces cannot be told apart |
-| cut-contour-cut, cut-self-check-failed, cut-anchor-not-supported | 3 | a kind of cut that cannot be made again |
+| cut-contour-cut, cut-self-check-failed, cut-anchor-not-supported | 3 | a kind of cut that cannot be made again, and the call updates no other copy of the part. See below |
 | too-large | 3 | only for new parts (`create`, `--add`): it fits on no plate. An updated part that leaves its plate is the warning `off-plate` |
 | project-open | 5 | the app has the project open |
 
 With every other way to name a part, a large change is refused, because the file may be a wrong one: `different-part`, or
 `cut-another-part` for a cut. When one call names some cut parts by guid and others in another way, this strict rule
 holds for all cut parts of the call.
+
+A project can have several copies of one part, each with cuts of its own. When a cut of one copy cannot be made again and the call updates
+another copy, one that was cut in a way that can or one that was never cut, the first one stays as it is with all its pieces, and the
+other one is updated: exit 6, the file is written, and `cut-contour-cut`, `cut-self-check-failed` or `cut-anchor-not-supported` is a
+warning, one for each copy that stays, with its pieces in `piece` and `part`. The link gets the new mesh file. With the same file again
+the status is "unchanged", with the same warning and exit 6. This holds only when every cut and split of the copies was recorded when it
+was made. When one was read off its pieces later (`cut-inferred-cut`, `cut-inferred-split`), nothing says which pieces are of one copy,
+and the update is refused, exit 3. So it is when a cut part holds only some bodies of the file.
 
 ## Parts that were split (3)
 

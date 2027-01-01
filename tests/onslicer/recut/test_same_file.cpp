@@ -5,6 +5,7 @@
 #include "libslic3r/onslicer/OpenedFiles.hpp"
 #include "libslic3r/onslicer/RecutLinks.hpp"
 #include "libslic3r/onslicer/RecutReload.hpp"
+#include "libslic3r/onslicer/RecutStore.hpp"
 #include "libslic3r/Utils.hpp"
 
 #include <boost/algorithm/string/join.hpp>
@@ -38,7 +39,7 @@ struct SameFile
     SameFile()
     {
         memory = { [this](const std::string &key) { return settings.count(key) ? settings[key] : std::string(); }, [this](const std::string &key, const std::string &path) { settings[key] = path; } };
-        for (const char *name : { "cad", "other", "project" })
+        for (const char *name : { "cad", "other", "project", "beside" })
             fs::create_directories(dir / name);
         set_temporary_dir(dir.string());
         recipe.journal.id = "0a";
@@ -708,10 +709,21 @@ TEST_CASE("A record with the id of a link belongs to this link only", "[recut][l
     CHECK(p.changed(was) == (which == "its own link" ? "1:2/2 X:0/1" : "1:0/2 X:1/1"));
 }
 
-// Not yet: one piece from a cut that cannot be repeated refuses the update of the whole link. A piece of the first half is one, whosever
-// the other pieces of that cut are, so a mark on each solid would not change it.
-TEST_CASE("A cut of one half with another part that cannot be repeated does not stop the update of the other half", "[recut][links][same_file][contour][!shouldfail]")
+// ---- A cut that cannot be repeated: the copy of the part stays, the others are updated -----------
+
+// The warnings about copies that stay.
+static std::vector<std::string> stays(const CR::LinkResult &r)
 {
+    std::vector<std::string> out;
+    std::copy_if(r.warnings.begin(), r.warnings.end(), std::back_inserter(out), [](const std::string &w) { return w.find("This copy stays as it is: ") != std::string::npos; });
+    return out;
+}
+
+// All pieces of the part that went into the first cut belong together: with one of them left behind, the halves would not fit.
+TEST_CASE("A cut of one half with another part that cannot be repeated stops the update of both halves", "[recut][links][same_file][contour]")
+{
+    const bool old_record = GENERATE(true, false); // all pieces of such a cut are on its first part
+    INFO("an old record " << old_record);
     Kept p(block(40.), block(45., 18.));
     const auto halves = p.cut(p.one);
     REQUIRE(p.recorded);
@@ -720,18 +732,414 @@ TEST_CASE("A cut of one half with another part that cannot be repeated does not 
     p.links = data.dump();
     p.cut(p.join(halves.front(), p.x), true, SameFile::Record::Contour);
     REQUIRE_FALSE(p.recorded);
-    for (CR::Output &out : p.recipe.journal.ops.back().outputs)
-        out.input = 0; // as such a cut is recorded today
-    const std::string    half = halves.back()->volumes.front()->part_guid();
-    const auto           was  = p.volumes();
-    const CR::LinkResult r    = p.update(block(38., 22.));
+    if (old_record)
+        for (CR::Output &out : p.recipe.journal.ops.back().outputs)
+            out.input = 0;
+    const auto           was = p.volumes();
+    const CR::LinkResult r   = p.update(block(38., 22.));
+    INFO("status " << int(r.status) << " " << r.code << " " << r.message);
+    CHECK(r.status == LinkStatus::Refused);
+    CHECK(r.code == CR::to_string(CR::Reason::ContourCut));
+    CHECK(r.message.find("Such a cut cannot be repeated.") != std::string::npos);
+    CHECK(p.changed(was) == "1:0/3 X:0/1");
+}
+
+TEST_CASE("A copy with a cut that cannot be repeated stays and is named, and the other copy is updated", "[recut][links][same_file][contour]")
+{
+    const auto how   = GENERATE(SameFile::Record::Contour, SameFile::Record::Different);
+    const bool again = GENERATE(false, true); // the first cut can be repeated, only that of one half cannot
+    INFO("by contour " << (how == SameFile::Record::Contour) << ", one half was cut again " << again);
+    WithAnother p;
+    p.remove('B');
+    p.cut(p.one);
+    REQUIRE(p.recorded);
+    if (again) {
+        const auto halves = p.cut(p.two);
+        REQUIRE(p.recorded);
+        p.cut(halves.front(), true, how);
+    } else
+        p.cut(p.two, false, how);
+    REQUIRE_FALSE(p.recorded);
+    const std::string none = again ? " 2:0/3" : " 2:0/2", text = how == SameFile::Record::Contour ? "it was cut by its contours, and such a cut cannot be repeated." : "its cut could not be reproduced when it was made, so it cannot be repeated.";
+    int               step = 0;
+    for (const indexed_triangle_set &next : { part(40.), part(38., 22.), part(38., 22.), part(37., 23.) }) {
+        const bool           same = step == 0 || step == 2;
+        const auto           was  = p.volumes();
+        const CR::LinkResult r    = p.update(next);
+        INFO("update " << ++step << ", status " << int(r.status) << " " << r.code << " " << r.message);
+        CHECK(r.status == (same ? LinkStatus::Unchanged : LinkStatus::Updated));
+        if (same)
+            CHECK(r.message == "The part is up to date.");
+        CHECK(p.changed(was) == (same ? "1:0/2" : "1:2/2") + none);
+        // As long as the file has its shape there is nothing to say.
+        const std::vector<std::string> said = stays(r);
+        REQUIRE(said.size() == (step == 1 ? 0 : 1));
+        if (step > 1) {
+            INFO(said.front());
+            CHECK(said.front().find(text + " To update it, delete its pieces, add the part again, and cut it again.") != std::string::npos);
+            CHECK(said.front().find("a.stl") == 0);
+        }
+    }
+}
+
+TEST_CASE("\"Reload from disk\" names the copy that stays, also when the other one is up to date", "[recut][reload][same_file][contour]")
+{
+    WithAnother p;
+    p.remove('B');
+    p.cut(p.one);
+    p.cut(p.two, false, SameFile::Record::Contour);
+    REQUIRE_FALSE(p.recorded);
+    const std::string stays = "a.stl_A, a.stl_B: This copy stays as it is: ";
+    CR::Options       options;
+    options.moved_part = CR::MovedPart::KeepPlane;
+    const auto ask = [&](const indexed_triangle_set &file) {
+        const CR::RefreshPlan plan = CR::plan_refresh(p.model, p.recipe, { { "a.stl", file } }, options);
+        return std::make_pair(CR::question(plan, p.recipe, {}), plan);
+    };
+    CHECK(ask(part(40.)).first.ask == CR::Ask::Unchanged);
+    CHECK(ask(part(40.)).first.text.empty());
+    const auto [question, plan] = ask(part(38., 22.));
+    INFO(question.text);
+    CHECK(question.ask == CR::Ask::Confirm);
+    CHECK(question.text.find("- " + stays) != std::string::npos);
+    CHECK(plan.pieces.size() == 2);
+    CHECK(plan.staying.size() == 2);
+    REQUIRE(CR::apply_refresh(p.model, p.recipe, plan, options).ok);
+    // The message after it names the copy again, as the question before it can leave out lines.
+    CHECK(CR::report(plan, p.recipe, {}).find(" " + stays) != std::string::npos);
+    CHECK(CR::report(plan, p.recipe, {}, false).find(stays) == std::string::npos); // there it is a warning
+    const CR::Question again = ask(part(38., 22.)).first;
+    CHECK(again.ask == CR::Ask::Stays);
+    CHECK(again.text.find(stays) == 0);
+    // Each thing on a line of its own.
+    ModelObject *look_alike = p.model.add_object(*p.model.objects.back());
+    look_alike->volumes.front()->ensure_part_guid(true);
+    look_alike->name = look_alike->volumes.front()->name = "look-alike";
+    const auto [both, left] = ask(part(38., 22.));
+    INFO(both.text);
+    CHECK(both.ask == CR::Ask::Stays);
+    REQUIRE(left.left.size() == 1);
+    CHECK(both.text.find("\n" + stays) != std::string::npos);
+    CHECK(both.text.find("look-alike") == 0);
+}
+
+TEST_CASE("\"Reload from disk\" of a copy that was never cut goes on beside one that stays", "[recut][reload][same_file][contour]")
+{
+    WithAnother p;
+    p.write("beside/a.stl", part(40.));
+    p.cut(p.two, false, SameFile::Record::Contour);
+    REQUIRE_FALSE(p.recorded);
+    ModelVolume *whole = p.one->volumes.front(), *piece = p.model.objects.back()->volumes.front();
+    const std::string file  = p.file("cad/a.stl");
+    const auto        counts = [&](const std::vector<const ModelVolume *> &selected) { return CR::has_whole_copy(p.recipe.journal, selected, file); };
+    CHECK(counts({ piece, whole }));
+    CHECK_FALSE(counts({ piece })); // the normal reload does not touch the other one
+    // Where the normal reload looks when the full path is gone: beside the file of the object.
+    whole->source.input_file = p.file("gone/a.stl");
+    CHECK_FALSE(counts({ whole }));
+    p.one->input_file = p.file("cad/project.3mf");
+    CHECK(counts({ whole }));
+    whole->source.input_file = p.file("beside/a.stl"); // another file of this name
+    CHECK_FALSE(counts({ whole }));
+
+    // Solid 0 is that of the linked part.
+    REQUIRE(CR::root_solid(p.recipe.journal, 0, 0) == 0);
+    const auto ask = [&](const indexed_triangle_set &mesh, bool whole_copy) { return CR::question(CR::plan_refresh(p.model, p.recipe, std::vector<CR::RefreshEntry> { { mesh, { 0 }, whole_copy } }), p.recipe, {}); };
+    CHECK(ask(part(38., 22.), false).ask == CR::Ask::Refuse);
+    const CR::Question stays = ask(part(38., 22.), true);
+    CHECK(stays.ask == CR::Ask::Stays);
+    CHECK(stays.text == "a.stl_A, a.stl_B: This copy stays as it is: it was cut by its contours, and such a cut cannot be repeated. To update it, delete its pieces, add the part again, and cut it again.");
+    CHECK(ask(part(40.), true).ask == CR::Ask::Unchanged);
+    CHECK(ask(part(40.), true).text.empty());
+
+    // With pieces of another file that did not change: the file of this copy did, and its whole copy gets the new shape.
+    p.write("other/b.stl", part(50.));
+    p.cut(p.add('C', "other/b.stl", part(50.)));
+    REQUIRE(p.recorded);
+    const int            other = CR::root_solid(p.recipe.journal, int(p.recipe.journal.ops.size()) - 1, 0);
+    const CR::RefreshPlan two  = CR::plan_refresh(p.model, p.recipe, std::vector<CR::RefreshEntry> { { part(38., 22.), { 0 }, true }, { part(50.), { other } } });
+    CHECK(two.has(CR::Reason::Unchanged));
+    CHECK(CR::question(two, p.recipe, {}).ask == CR::Ask::Stays);
+    CHECK(CR::question(two, p.recipe, {}).text == stays.text);
+}
+
+TEST_CASE("\"Reload from disk\" knows the copies of one link under two names in the record", "[recut][reload][same_file][contour]")
+{
+    WithAnother p;
+    p.remove('B');
+    p.cut(p.two, false, SameFile::Record::Contour);
+    p.recipe.journal.solids.front().file = "l_a";
+    p.cut(p.one);
+    REQUIRE(p.recorded);
+    REQUIRE(p.recipe.journal.solids.size() == 2);
+    REQUIRE(CR::write_link_file(p.model, p.links));
+    std::vector<const ModelVolume *> selected;
+    for (const ModelObject *o : p.model.objects)
+        selected.push_back(o->volumes.front());
+    const auto files = CR::files_of_reload(p.model, p.recipe.journal, p.memory, CR::find_pieces(p.recipe.journal, selected));
+    REQUIRE(files.size() == 2);
+    CHECK(files[0].link == "l_a");
+    CHECK(files[1].link == "l_a");
+    // As the program numbers the entries of one link and path.
+    const auto ask = [&](int part_number) {
+        std::vector<CR::RefreshEntry> entries;
+        for (const CR::ReloadFile &file : files)
+            entries.push_back({ part(38., 22.), { file.solids.begin(), file.solids.end() }, false, part_number });
+        CR::Options options;
+        options.moved_part = CR::MovedPart::KeepPlane;
+        return CR::plan_refresh(p.model, p.recipe, entries, options);
+    };
+    CHECK(ask(-1).level == CR::Level::Refuse);
+    CHECK(ask(0).level == CR::Level::Warn);
+    CHECK(ask(0).pieces.size() == 2);
+    CHECK(ask(0).staying.size() == 2);
+}
+
+TEST_CASE("A copy that stays is named with all of its pieces", "[recut][reload][same_file][contour]")
+{
+    WithAnother p;
+    p.remove('B');
+    p.cut(p.one);
+    // Split into its two bodies, each cut across, and the halves cut again by contours.
+    p.split(p.two, 0);
+    const auto halves = p.cut(p.two, true);
+    REQUIRE(p.recorded);
+    std::vector<std::string> names;
+    for (ModelObject *half : halves)
+        for (ModelObject *object : p.cut(half, false, SameFile::Record::Contour))
+            for (ModelVolume *volume : object->volumes) {
+                names.push_back("piece" + std::to_string(names.size()));
+                volume->name = names.back();
+                if (object->volumes.size() == 1)
+                    object->name = names.back();
+            }
+    REQUIRE_FALSE(p.recorded);
+    REQUIRE(names.size() > 4);
+    const CR::LinkResult r = p.update(part(38., 22.));
+    INFO(r.message);
+    REQUIRE(r.status == LinkStatus::Updated);
+    REQUIRE(stays(r).size() == 1);
+    INFO(stays(r).front());
+    for (const std::string &name : names)
+        CHECK(stays(r).front().find(name) < stays(r).front().find(": This copy"));
+}
+
+TEST_CASE("A copy whose cut plane moves with the size of the part stays, and the other copy is updated", "[recut][links][same_file][contour]")
+{
+    WithAnother p;
+    p.remove('B');
+    p.cut(p.one);
+    p.cut(p.two);
+    REQUIRE(p.recorded);
+    p.recipe.journal.ops.back().anchor = CR::Anchor::Proportional;
+    const auto           was = p.volumes();
+    const CR::LinkResult r   = p.update(part(38., 22.));
     INFO("status " << int(r.status) << " " << r.code << " " << r.message);
     CHECK(r.status == LinkStatus::Updated);
-    const auto now = p.volumes();
-    for (const auto &[guid, volume] : was) {
-        INFO("a piece of " << p.who[guid] << (guid == half ? ", the other half" : ""));
-        CHECK((std::abs(now.at(guid) - volume) > 0.5) == (guid == half));
+    CHECK(p.changed(was) == "1:2/2 2:0/2");
+    REQUIRE(stays(r).size() == 1);
+    CHECK(stays(r).front().find("its cut plane is set to move with the size of the part, which is not supported yet. To update it,") != std::string::npos);
+}
+
+TEST_CASE("Undo of an update that left a copy gives the project of before, and the next update leaves it again", "[recut][links][same_file][contour][store]")
+{
+    Kept p(block(40.), block(45., 18.));
+    p.model.delete_object(p.x);
+    ModelObject *two = p.add('2', "cad/a.stl", block(40.));
+    json         data = json::parse(p.links);
+    data["links"][0]["bind"]["guids"].push_back(two->volumes.front()->part_guid());
+    p.links = data.dump();
+    p.cut(p.one);
+    REQUIRE(p.recorded);
+    p.cut(two, false, SameFile::Record::Contour);
+    REQUIRE_FALSE(p.recorded);
+    const auto store = [&p] {
+        REQUIRE(CR::save_recipe(p.model, p.recipe).ok);
+        REQUIRE(CR::write_link_file(p.model, p.links));
+    };
+    // The undo stack belongs to the app. What it puts back is a copy of the model that keeps the ids, and the state.
+    const auto back_to = [&p](const Model &model, const CR::ProjectState *state) {
+        p.model = model;
+        REQUIRE(CR::restore_project_state(p.model, state));
+        REQUIRE(CR::load_recipe(p.model, p.recipe) == CR::LoadStatus::Loaded);
+        p.links = CR::read_link_file(p.model).value();
+    };
+    const auto update = [&](const indexed_triangle_set &mesh) {
+        const auto           was = p.volumes();
+        const CR::LinkResult r   = p.update(mesh);
+        INFO("status " << int(r.status) << " " << r.code << " " << r.message);
+        CHECK(r.status == LinkStatus::Updated);
+        CHECK(p.changed(was) == "1:2/2 2:0/2");
+        CHECK(stays(r).size() == 1);
+        store();
+    };
+    store();
+    const Model       before(p.model);
+    const auto        state = CR::project_state(p.model);
+    const auto        was   = p.volumes();
+    const std::string record = CR::to_json(p.recipe.journal), links = p.links;
+    update(block(38., 22.));
+    const Model       after(p.model);
+    const auto        next = CR::project_state(p.model);
+    const auto        is   = p.volumes();
+    const std::string newer = CR::to_json(p.recipe.journal);
+    REQUIRE(newer != record);
+
+    back_to(before, state.get());
+    CHECK(p.volumes() == was);
+    CHECK(CR::to_json(p.recipe.journal) == record);
+    CHECK(p.links == links);
+    SECTION("redo")
+    {
+        back_to(after, next.get());
+        CHECK(p.volumes() == is);
+        CHECK(CR::to_json(p.recipe.journal) == newer);
+        update(block(37., 23.));
     }
+    SECTION("another file") { update(block(37., 23.)); }
+}
+
+TEST_CASE("The bodies of one part stay at one version when one of them has a cut that cannot be repeated", "[recut][links][same_file][contour]")
+{
+    // The part is there once, as two parts with one body of its file each, as after a split that was not recorded.
+    const auto  body = [](double z) { return box({ 60., 5., 0. }, { 80., 30., z }); };
+    WithAnother p(block(40.), block(40.), part(40.));
+    p.remove('B');
+    p.remove('2');
+    ModelVolume *second = p.one->add_volume(TriangleMesh(body(20.)));
+    second->source.input_file = p.one->volumes.front()->source.input_file;
+    second->name              = "a.stl";
+    p.who[second->ensure_part_guid()] = '2';
+    json data = json::parse(p.links);
+    data["links"][0]["bind"]["guids"].push_back(second->part_guid());
+    p.links = data.dump();
+    const auto halves = p.cut(p.one, true);
+    REQUIRE(p.recorded);
+    REQUIRE(p.recipe.journal.ops.back().inputs.size() == 2);
+    // Half of the first body becomes an object of its own, and is cut by contours.
+    ModelObject *half = halves.front();
+    REQUIRE(half->volumes.size() == 2);
+    ModelObject *alone = p.model.add_object(*half);
+    alone->delete_volume(1);
+    half->delete_volume(0);
+    p.cut(alone, false, SameFile::Record::Contour);
+    REQUIRE_FALSE(p.recorded);
+    const auto           was = p.volumes();
+    const CR::LinkResult r   = p.update(block(38., 22.) + body(22.));
+    INFO("status " << int(r.status) << " " << r.code << " " << r.message);
+    CHECK(r.status == LinkStatus::Refused);
+    CHECK(r.code == CR::to_string(CR::Reason::ContourCut));
+    CHECK(p.changed(was) == "1:0/3 2:0/1");
+}
+
+TEST_CASE("Beside a cut or split that was not recorded no copy is left, and an older one that was left is named", "[recut][links][same_file][contour]")
+{
+    // The notes are those of adopt_piece() and adopt_split().
+    const std::string how = GENERATE(as<std::string>(), "the other copy, cut", "the other copy, split", "a third copy");
+    INFO("not recorded: " << how);
+    WithAnother p;
+    p.remove('B');
+    if (how == "the other copy, split")
+        p.split(p.one, 0);
+    else
+        p.cut(p.one);
+    if (how != "a third copy")
+        p.recipe.journal.ops.back().notes.push_back(how == "the other copy, cut" ? CR::Reason::InferredCut : CR::Reason::InferredSplit);
+    const auto halves = p.cut(p.two);
+    REQUIRE(p.recorded);
+    p.cut(halves.front(), true, SameFile::Record::Contour);
+    REQUIRE_FALSE(p.recorded);
+    if (how == "a third copy") {
+        // An update leaves the second copy. Then a third one comes in, made from the file of today.
+        auto                 was  = p.volumes();
+        const auto           now  = part(38., 22.);
+        const CR::LinkResult left = p.update(now);
+        CHECK(left.status == LinkStatus::Updated);
+        CHECK(p.changed(was) == "1:2/2 2:0/3");
+        p.write("cad/a.stl", now);
+        ModelObject *third = p.add('3', "cad/a.stl", now);
+        json         data  = json::parse(p.links);
+        data["links"][0]["bind"]["guids"].push_back(third->volumes.front()->part_guid());
+        p.links = data.dump();
+        p.cut(third);
+        REQUIRE(p.recorded);
+        p.recipe.journal.ops.back().notes.push_back(CR::Reason::InferredCut);
+        REQUIRE(p.recipe.journal.solids.size() == 1);
+        // The same file: the second copy is still old, with both of its halves, and that is said.
+        was                       = p.volumes();
+        const CR::LinkResult same = p.update(now);
+        INFO("status " << int(same.status) << " " << same.code << " " << same.message);
+        CHECK(same.status == LinkStatus::Unchanged);
+        CHECK(p.changed(was) == "1:0/2 2:0/3 3:0/2");
+        CHECK(stays(same).size() == 3); // one for each of its pieces
+    }
+    const auto           was = p.volumes();
+    const CR::LinkResult r   = p.update(part(37., 23.));
+    INFO("status " << int(r.status) << " " << r.code << " " << r.message);
+    CHECK(r.status == LinkStatus::Refused);
+    CHECK(r.code == CR::to_string(CR::Reason::ContourCut));
+    CHECK(stays(r).empty());
+    CHECK(p.changed(was) == (how == "a third copy" ? "1:0/2 2:0/3 3:0/2" : "1:0/2 2:0/3"));
+}
+
+TEST_CASE("Without a copy that can be updated a cut that cannot be repeated is refused", "[recut][links][same_file][contour]")
+{
+    WithAnother p;
+    p.remove('B');
+    p.cut(p.one, false, SameFile::Record::Contour);
+    p.cut(p.two, false, SameFile::Record::Contour);
+    REQUIRE_FALSE(p.recorded);
+    const auto           was = p.volumes();
+    const CR::LinkResult r   = p.update(part(38., 22.));
+    INFO("status " << int(r.status) << " " << r.message);
+    CHECK(r.status == LinkStatus::Refused);
+    CHECK(r.code == CR::to_string(CR::Reason::ContourCut));
+    CHECK(stays(r).empty());
+    CHECK(p.changed(was) == "1:0/2 2:0/2");
+}
+
+TEST_CASE("In an old record all pieces of a cut that cannot be repeated stay together", "[recut][links][same_file][contour]")
+{
+    // The second copy was cut together with another part, and the record has all pieces on the first part of that cut.
+    WithAnother p;
+    p.cut(p.one);
+    REQUIRE(p.recorded);
+    p.cut(p.join_both(), false, SameFile::Record::Contour);
+    REQUIRE_FALSE(p.recorded);
+    REQUIRE(p.recipe.journal.ops.back().inputs.size() == 2);
+    for (CR::Output &out : p.recipe.journal.ops.back().outputs)
+        out.input = 0;
+    const auto           was = p.volumes();
+    const CR::LinkResult r   = p.update(part(38., 22.));
+    INFO("status " << int(r.status) << " " << r.code << " " << r.message);
+    CHECK(r.status == LinkStatus::Updated);
+    CHECK(p.changed(was) == "1:2/2 2:0/2 B:0/2");
+    CHECK(stays(r).size() == 1);
+}
+
+TEST_CASE("Pieces that could be of either copy are refused as long as one copy cannot be updated", "[recut][reload][same_file][contour]")
+{
+    // Two copies were cut at the same place, one of them by contours. A third one was cut across, so its pieces are known.
+    const bool contour_first = GENERATE(true, false);
+    INFO("the cut by contours is the first one " << contour_first);
+    WithAnother p;
+    p.cut(p.one, false, contour_first ? SameFile::Record::Contour : SameFile::Record::Full);
+    p.cut(p.two, false, contour_first ? SameFile::Record::Full : SameFile::Record::Contour);
+    p.cut(p.other, true);
+    for (ModelObject *o : p.model.objects) { // as an older program saves them: without ids
+        ModelVolume &v = *o->volumes.front();
+        v.set_part_guid("");
+        v.source.mesh_offset = Vec3d::Zero();
+        v.name = o->name = "piece";
+    }
+    const auto live  = CR::origins_of(p.model, p.recipe.journal).live;
+    const auto count = [&live](bool ambiguous) { return std::count_if(live.begin(), live.end(), [ambiguous](const CR::Live &l) { return ambiguous ? l.match.how == CR::Match::How::Ambiguous : l.match.found(); }); };
+    REQUIRE(count(true) == 4);
+    REQUIRE(count(false) == 2);
+    const CR::RefreshPlan plan = CR::plan_refresh(p.model, p.recipe, std::vector<CR::RefreshEntry> { { part(38., 22.), { 0, 1 } } });
+    CHECK(plan.level == CR::Level::Refuse);
+    CHECK(plan.has(CR::Reason::PieceAmbiguous));
+    CHECK(plan.staying.empty());
 }
 
 TEST_CASE("A linked part without a stored shift is cut and updated at the right place", "[recut][links][same_file][shift]")

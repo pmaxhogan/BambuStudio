@@ -118,14 +118,23 @@ public:
         const auto known = m_record.key_of_solid.find(solid);
         return known != m_record.key_of_solid.end() ? known->second : m_journal.solids.at(size_t(solid)).file;
     }
-    std::vector<Recut::RefreshEntry> entries(const Recut::SourceFiles &meshes) const
+    // `meshes`: of these files, by their keys. The record can have copies of one linked part under several keys.
+    std::vector<Recut::RefreshEntry> entries(const Recut::SourceFiles &meshes, const std::vector<CutFile> &files) const
     {
+        std::map<std::string, const CutFile *>     by_key;
+        std::map<std::pair<int, std::string>, int> parts; // by link and file
+        for (const CutFile &file : files)
+            by_key[file.name] = &file;
         std::vector<Recut::RefreshEntry> out;
         for (const auto &[key, mesh] : meshes) {
             out.push_back({ mesh, {} });
             for (int solid = 0; solid < int(m_journal.solids.size()); ++solid)
                 if (!key.empty() && of(solid) == key)
                     out.back().solids.insert(solid);
+            const CutFile &file   = *by_key.at(key);
+            out.back().whole_copy = file.whole_copy;
+            if (file.link >= 0)
+                out.back().part = parts.emplace(std::make_pair(file.link, file.path), int(parts.size())).first->second;
         }
         return out;
     }
@@ -502,7 +511,7 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const C
     };
     const auto is_outdated = [&](const SamePart *answer, const std::string &file) { return answer && answer->same && answer->id != ids[file]; };
     const auto make_plan   = [&] {
-        Recut::RefreshPlan now = Recut::plan_refresh(model, recipe, keys.entries(given), options);
+        Recut::RefreshPlan now = Recut::plan_refresh(model, recipe, keys.entries(given, files), options);
         out.outdated.clear();
         ids                    = replaced_ids(recipe.journal, keys, now, given, answers.project);
         for (Recut::Finding &f : now.findings) {
@@ -711,6 +720,11 @@ CutRefresh refresh_cuts(const std::string &path, const Project &project, const C
         findings.add(cut_code(Recut::Reason::BodyNotFound), "none of the parts in this project has its body in the new mesh file any more, so there is nothing to update");
         out.refused = true;
     }
+    for (const Recut::StayingPiece &piece : plan.staying)
+        for (size_t o = 0; o < model.objects.size(); ++o)
+            for (size_t v = 0; v < model.objects[o]->volumes.size(); ++v)
+                if (model.objects[o]->volumes[v]->id() == piece.volume_id)
+                    out.kept.insert({ o, v });
     if (!plan.can_apply())
         return out;
 
@@ -823,7 +837,7 @@ void verify_cuts(const std::string &path, const CutRecord &record, const std::ve
     Recut::Recipe recipe;
     if (Recut::load_recipe(loaded.model, recipe) != Recut::LoadStatus::Loaded)
         throw Error("the written project has no complete record of its cuts");
-    const Recut::RefreshPlan plan = Recut::plan_refresh(loaded.model, recipe, Keys(record, recipe.journal).entries(read_files(files)), options_of(policy));
+    const Recut::RefreshPlan plan = Recut::plan_refresh(loaded.model, recipe, Keys(record, recipe.journal).entries(read_files(files), files), options_of(policy));
     if (!plan.has(Recut::Reason::Unchanged) || !plan.pieces.empty())
         throw Error("the pieces in the written project are not the ones that were planned");
 }

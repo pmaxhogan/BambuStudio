@@ -1455,6 +1455,23 @@ private:
             m_cut_files.erase(std::remove_if(m_cut_files.begin(), m_cut_files.end(), [this](const CutFile &file) { return m_elsewhere.count(file.name) > 0; }), m_cut_files.end());
     }
 
+    // Which files does this call bring to a copy of the part that was never cut, too?
+    void note_whole_copies()
+    {
+        std::map<MeshKey, std::string> given;
+        for (const MeshChange &c : m_changes)
+            given.emplace(c.key, c.source_path);
+        std::set<std::pair<int, std::string>> whole; // link, or -1, and file
+        for (const Object &o : m_project.objects())
+            for (const Part &part : o.parts)
+                if (const auto at = given.find(part.mesh); at != given.end())
+                    whole.emplace(m_links.find(part), at->second);
+        for (CutFile &file : m_cut_files) {
+            file.link       = link_of_record(file.name);
+            file.whole_copy = whole.count({ file.link, file.path }) > 0;
+        }
+    }
+
     // Makes the cuts again and adds the pieces to the changes.
     void refresh_pieces()
     {
@@ -1466,7 +1483,7 @@ private:
             m_findings.add("cut-record-unreadable", "the record of the cuts is damaged or was written by a newer version");
         else if (refuse_shared_cuts())
             m_cuts.refused = true;
-        else if (!m_cut_files.empty())
+        else if (note_whole_copies(); !m_cut_files.empty())
             m_cuts = refresh_cuts(m_path, m_project, m_record, m_links.managed() ? m_links.dump() : std::string(), m_cut_files, m_unrecorded_splits, m_unrecorded, cut_answers(), m_policy, m_findings);
         else
             cut_answers(); // throws when there are any
@@ -1545,7 +1562,7 @@ private:
             return; // there are no pieces to look at
         for (const SelectedPiece &s : m_selected_pieces) {
             if (m_cuts.kept.count({ s.object, s.part }))
-                continue; // see cut-body-gone
+                continue; // a finding has said why
             if (m_cuts.equal_bodies.count({ s.object, s.part }))
                 m_split_why[{ s.object, s.part }] = "equal-bodies";
             if (const auto why = m_split_why.find({ s.object, s.part }); why != m_split_why.end() && why->second == "equal-bodies") {

@@ -518,6 +518,8 @@ struct Finding
     Vec3d       from { Vec3d::Zero() }, to { Vec3d::Zero() };   // OlderPlace: middle of the part in the file, in that older version and in the newest recorded one
     bool        unplaced { false };                             // OlderPlace: its own place is none that the record has, and the parts beside it tell nothing
 };
+// Does it name a copy of the part that stays, see RefreshPlan::staying?
+bool is_staying_copy(const Finding &f);
 // One live volume. A copied piece has one entry per copy.
 struct PiecePlan
 {
@@ -619,6 +621,14 @@ struct PlanWork
     size_t moves { 0 };                                         // see MaxMovesCompared
     double moves_triangles { 0. };
 };
+// A piece of a copy of the part that stays as it is: one cut of this copy cannot be repeated, and another copy can be updated,
+// or was never cut.
+struct StayingPiece
+{
+    ObjectID volume_id;
+    Reason   reason;                                            // why that cut cannot be repeated
+    bool     old;                                               // it does not have the shape of the new file. Then a finding with the level Warn names the copy
+};
 struct RefreshPlan
 {
     Level                  level { Level::Silent };             // highest level of all findings
@@ -631,6 +641,7 @@ struct RefreshPlan
     std::vector<NewBody>          new_bodies;
     std::vector<ReplacedBody>     replaced;                     // one for each finding BodyReplaced
     std::vector<std::array<int, 3>> kept;                       // op, output, generation of pieces whose body is gone
+    std::vector<StayingPiece>     staying;
     std::vector<PlanReading>      readings;                     // the most likely one of each solid first
     std::vector<LeftPart>  left;                                // not those that have the new shape already
     std::vector<ShapeOnly> by_shape;
@@ -676,6 +687,12 @@ struct RefreshEntry
 {
     indexed_triangle_set mesh;
     std::set<int>        solids;
+    // The caller has a copy of this part that was never cut, and brings it to this file or knows that it has its shape. Then a copy
+    // with a cut that cannot be repeated stays, see RefreshPlan::staying, also when no other piece can be updated.
+    bool                 whole_copy { false };
+    // Entries with the same number here are of the same part, and have the same mesh: for a caller with one entry for each name in the
+    // record. Then a copy in one of them counts for the others. -1: no other entry is of this part.
+    int                  part { -1 };
 };
 // Changes nothing. Plans the solids of the entries. All others are left alone, and say nothing about these: what is decided
 // for solids of the same part together, as where a part moved to, needs them in ONE entry. Two entries can be about files of

@@ -703,7 +703,7 @@ static void store_origin(Plater &plater, Recut::Recipe &recipe, const Origin &or
     notify(plater, Recut::describe(old));
 }
 
-static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::PiecesFound &found, std::shared_ptr<void> &step);
+static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::PiecesFound &found, const std::vector<const ModelVolume *> &selected, std::shared_ptr<void> &step);
 
 // `step`: from begin(), so there is something to undo.
 static void tell_stopped(Plater &plater, const std::shared_ptr<void> &step, const std::string &why)
@@ -756,7 +756,7 @@ static bool reload_pieces(Plater &plater, const Selection &selection, std::vecto
         if (origin && !step) // else the parts can be others, and an id that no record knows does no harm
             Recut::take_back(origin->old);
     });
-    if (!found.volumes.empty() && reload_recorded(plater, recipe, found, step))
+    if (!found.volumes.empty() && reload_recorded(plater, recipe, found, selected, step))
         return true;
     if (origin)
         store_origin(plater, recipe, *origin, step);
@@ -765,7 +765,7 @@ static bool reload_pieces(Plater &plater, const Selection &selection, std::vecto
 }
 
 // The pieces that the record knows. True when the user canceled, and then nothing was changed, or when it cannot be done.
-static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::PiecesFound &found, std::shared_ptr<void> &step)
+static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::PiecesFound &found, const std::vector<const ModelVolume *> &selected, std::shared_ptr<void> &step)
 {
     Model &model = plater.model();
     // An answer can give ids to parts. Who cancels a later question, or gets no undo step, has given none.
@@ -776,6 +776,7 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
     });
     std::vector<Recut::RefreshEntry> files;
     Recut::UsedFiles                 paths;
+    std::map<std::pair<std::string, std::string>, int> parts; // RefreshEntry::part, by link and path
     // Two recorded parts can have files of one name. When nothing tells whether it is one file, the user does.
     std::vector<Recut::ReloadFile>   sources;
     std::vector<std::set<int>>       same_file;       // what the user said Yes to
@@ -818,7 +819,9 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
             show_error(&plater, _L("Reload from:") + " " + from_u8(path) + "\n\n" + _L("The file cannot be read."));
             return true;
         }
-        files.push_back({ std::move(*mesh), { solids.begin(), solids.end() } });
+        files.push_back({ std::move(*mesh), { solids.begin(), solids.end() }, Recut::has_whole_copy(recipe.journal, selected, path) });
+        if (!source.link.empty())
+            files.back().part = parts.emplace(std::make_pair(source.link, path), int(parts.size())).first->second;
         paths[name] = found_file;
     }
     if (files.empty()) {
@@ -844,6 +847,7 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
         const Recut::Question question = Recut::question(plan, recipe, paths);
         switch (question.ask) {
         case Recut::Ask::Nothing: return false;
+        case Recut::Ask::Stays:
         case Recut::Ask::Unchanged: {
             if (recipe.journal.id.empty() || apart) { // recorded by a very old build, or with an answer
                 ensure_id(recipe.journal);
@@ -858,6 +862,10 @@ static bool reload_recorded(Plater &plater, Recut::Recipe &recipe, const Recut::
                     notify(plater, (saved.full ? record_is_full() : not_stored()) + (apart ? " " + _u8L("You will be asked again.") : ""), true);
             }
             remember();
+            if (question.ask == Recut::Ask::Stays) {
+                notify(plater, question.text, true);
+                return false;
+            }
             std::string text = _u8L("The parts are up to date, the file did not change.");
             for (const auto &[name, file] : paths)
                 text += "\n" + file.path;

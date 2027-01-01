@@ -1621,6 +1621,12 @@ std::vector<ReloadFile> files_of_reload(Model &model, const Journal &given, cons
                 if (const Match m = match_of(journal, *v); m.op >= 0 && std::count(out[i].solids.begin(), out[i].solids.end(), root_solid(journal, m.op, m.output)) != 0)
                     out[i].parts.push_back(v);
     }
+    for (ReloadFile &file : out) {
+        std::set<std::string> of;
+        for (const int solid : file.solids)
+            of.insert(parts.owners(solid).begin(), parts.owners(solid).end());
+        file.link = of.size() == 1 ? *of.begin() : std::string();
+    }
     return out;
 }
 
@@ -2150,7 +2156,8 @@ static void plan_link(LinkPlan &plan, const Model &model, const Recipe &recipe, 
     // Pieces of recorded cuts.
     const char *unsure_code = "";
     if (!found.solids.empty()) {
-        plan.entries = { { plan.mesh, found.solids } };
+        const bool whole_copy = std::any_of(found.volumes.begin(), found.volumes.end(), [](const LinkedVolume &at) { return !at.piece; });
+        plan.entries = { { plan.mesh, found.solids, whole_copy } };
         plan.options.moved_part = answers.moved == WhenMoved::Stay ? MovedPart::KeepPlane : answers.moved == WhenMoved::Follow ? MovedPart::FollowPart : MovedPart::Ask;
         if (plan.update.body_is_same)
             plan.options.levels[Reason::BodyReplaced] = Level::Warn;
@@ -2334,7 +2341,10 @@ static void note_parts(LinkPlan &plan, const Model &model, const Journal &journa
             verdict = Verdict::Waits;
         else if (!refused)
             verdict = code == Skipped ? Verdict::Left : Verdict::Asked;
-        if (verdict == Verdict::UpToDate && gone.count(model.objects[at.object]->volumes[at.volume]) != 0)
+        const auto stays = std::find_if(plan.refresh.staying.begin(), plan.refresh.staying.end(), [&volume](const StayingPiece &s) { return s.volume_id == volume && s.old; });
+        if (verdict == Verdict::UpToDate && stays != plan.refresh.staying.end())
+            add(at.object, at.volume, Verdict::Left, to_string(stays->reason), true);
+        else if (verdict == Verdict::UpToDate && gone.count(model.objects[at.object]->volumes[at.volume]) != 0)
             add(at.object, at.volume, Verdict::Left, to_string(Reason::BodyGone), true);
         else
             add(at.object, at.volume, verdict, verdict == Verdict::Written || verdict == Verdict::UpToDate ? std::string() : code, true);
