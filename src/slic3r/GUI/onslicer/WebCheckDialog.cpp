@@ -94,12 +94,12 @@ bool WebCheckDialog::name_view()
     std::string user_agent;
     if (!ask_name(user_agent))
         return false;
-    m_browser->SetUserAgent(wxString::FromUTF8(user_agent));
+    m_named = !user_agent.empty() && m_browser->SetUserAgent(wxString::FromUTF8(user_agent));
     return true;
 }
 
-// The user agent of the window with the name of this app. Other work of the app runs while the web view is asked: false
-// when the window was closed meanwhile, and the window is gone then.
+// The user agent of the window with the name of this app, or nothing when the web view gives none. Other work of the app
+// runs while the web view is asked: false when the window was closed meanwhile, and the window is gone then.
 bool WebCheckDialog::ask_name(std::string &user_agent)
 {
     const std::weak_ptr<bool> alive = m_alive;
@@ -112,7 +112,7 @@ bool WebCheckDialog::ask_name(std::string &user_agent)
         Destroy();
         return false;
     }
-    user_agent = Slic3r::Onslicer::own_user_agent(into_u8(text), OWN_NAME);
+    user_agent = text.empty() ? std::string() : Slic3r::Onslicer::own_user_agent(into_u8(text), OWN_NAME);
     return true;
 }
 
@@ -165,6 +165,8 @@ void WebCheckDialog::finish(const std::string &value)
     std::string user_agent;
     if (m_browser != nullptr && !value.empty() && !ask_name(user_agent))
         return;
+    if (!m_named) // the page was not sent this text, so nobody is told it
+        user_agent.clear();
     const Done done = std::move(m_done);
     m_done          = nullptr;
     Hide();
