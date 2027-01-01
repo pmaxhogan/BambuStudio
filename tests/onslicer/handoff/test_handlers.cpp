@@ -136,6 +136,9 @@ TEST_CASE("What the rest of the app calls runs under the guard", "[handoff][hand
     CHECK(outside_of_guards(body(handoff, "bool show_send_menu(")) == "{if(prints_here())returnfalse;;returntrue;}");
     CHECK(outside_of_guards(body(handoff, "wxSizer *create_target_row(")) == "{auto*rows=newwxBoxSizer(wxVERTICAL);;returnrows;}");
     CHECK(places(handoff, "fill_target_row(").size() == 2); // itself and the one call
+    CHECK(starts_guarded(body(handoff, "void print_on_host(")));
+    CHECK(places(handoff, "EVT_GLTOOLBAR_SEND_GCODE").size() == 1); // only when upstream's own button could be pressed
+    CHECK(body(handoff, "void print_on_host(").find("else if (all_plates || !wxGetApp().mainframe->m_print_enable)") < body(handoff, "void print_on_host(").find("wxPostEvent("));
 }
 
 // They wait for the user, and the app does other work meanwhile. What goes wrong there is for the app. The fork's own
@@ -146,7 +149,7 @@ TEST_CASE("Functions of the app that open windows stand outside of the guards", 
     CHECK(outside_of_guards(body(handoff, "bool send_to(Plater *plater, bool all_plates)")) ==
           "{if(prints_here())returnfalse;if(!wxGetApp().check_send_print_version_policy())returntrue;Targettarget=Target::Ask;boolopened=false;;"
           "if(target!=Target::Here||!prints_here())returntrue;if(bambu_printer())returnfalse;"
-          "wxPostEvent(plater,SimpleEvent(EVT_GLTOOLBAR_SEND_GCODE));returntrue;}");
+          "print_on_host(plater,all_plates);returntrue;}");
     CHECK(places(handoff, "check_send_print_version_policy()").size() == 1);
     CHECK(body(handoff, "void open_project_in_studio(Plater *plater)").find("    }, [&] { return plater->save_project() == wxID_YES; },\n") != std::string::npos);
     CHECK(places(handoff, "save_project()").size() == 1);
