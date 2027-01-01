@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Keeps a release back when upstream added code that prints, uploads or updates by itself.
-# The fork must never send a print, and a clean merge of such code shows in no build or test.
+# The fork must not send a print unless the user chose "Print from this app", and a clean merge of such code shows in no
+# build or test.
 #
 #   onslicer/ci/upstream-review.sh check <version> [<public version>]
 #       May the release go out? <public version> is upstream's version in the newest public
