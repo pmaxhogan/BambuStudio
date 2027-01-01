@@ -5,7 +5,6 @@
 #include "GUI_Init.hpp"
 #include "GUI_ObjectList.hpp"
 #include "onslicer/UpdateActions.hpp" // fork code
-#include "onslicer/ClientName.hpp" // fork code
 #include "onslicer/Shell.hpp" // fork code
 #include "onslicer/shell/FileTypes.hpp" // fork code
 #include "GUI_Factories.hpp"
@@ -2729,7 +2728,7 @@ static LogEncOptions s_get_log_enc_opts()
         assert(0 && "get_value_from_config failed");
     }// there are file errors
 
-    enc_options.enc_type = LogEncOptions::LOG_ENC_AES_256_CBC;
+    enc_options.enc_type = LogEncOptions::LOG_ENC_NONE; // fork code
     if (enc_options.enc_type == LogEncOptions::LOG_ENC_AES_256_CBC) {
         std::string enc_key_url;
         std::string enc_key_host_env;
@@ -2895,7 +2894,7 @@ std::map<std::string, std::string> GUI_App::get_extra_header()
 {
     std::map<std::string, std::string> extra_headers;
     extra_headers.insert(std::make_pair("X-BBL-Client-Type", "slicer"));
-    extra_headers.insert(std::make_pair("X-BBL-Client-Name", Onslicer::client_name().name)); // fork code
+    extra_headers.insert(std::make_pair("X-BBL-Client-Name", SLIC3R_APP_NAME));
     extra_headers.insert(std::make_pair("X-BBL-Client-Version", VersionInfo::convert_full_version(SLIC3R_VERSION)));
 #if defined(__WINDOWS__)
 #ifdef _M_X64

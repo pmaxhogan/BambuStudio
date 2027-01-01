@@ -999,7 +999,6 @@ private:
     virtual void DoSetPage(const wxString& html, const wxString& baseUrl) override { }
 };
 
-#include "slic3r/GUI/onslicer/WebUserAgent.hpp" // fork code
 #include "slic3r/GUI/onslicer/OwnTraces.hpp" // fork code
 wxDEFINE_EVENT(EVT_WEBVIEW_RECREATED, wxCommandEvent);
 

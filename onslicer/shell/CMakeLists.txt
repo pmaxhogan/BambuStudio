@@ -5,7 +5,6 @@ add_library(onslicer_shell STATIC
     Bridge.hpp
     ChildProcess.cpp
     ChildProcess.hpp
-    ClientChoice.hpp
     EngineHost.cpp
     EngineHost.hpp
     FileTypes.cpp
@@ -28,8 +27,6 @@ add_library(onslicer_shell STATIC
     Trouble.hpp
     UpdateNotice.cpp
     UpdateNotice.hpp
-    UserAgent.cpp
-    UserAgent.hpp
     WhileOpen.cpp
     WhileOpen.hpp
     WholeFile.hpp
