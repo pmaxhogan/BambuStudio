@@ -52,7 +52,7 @@ System fake_system(Platform platform, std::vector<StudioCandidate> studios, std:
 
 TEST_CASE("The target setting survives a round trip", "[handoff]")
 {
-    for (Target t : { Target::Ask, Target::Studio, Target::Connect })
+    for (Target t : { Target::Ask, Target::Studio, Target::Connect, Target::Here })
         CHECK(target_from_string(to_string(t)) == t);
     CHECK(target_from_string("") == Target::Ask);
     CHECK(target_from_string("something else") == Target::Ask);
@@ -634,7 +634,7 @@ TEST_CASE("Nothing is printed or uploaded, a LAN access code can still be checke
 }
 
 // Read in the source, because it needs the GUI. The button does what m_print_select says.
-TEST_CASE("Another app for sending changes the text of the button, not what it does", "[handoff][send_label]")
+TEST_CASE("Another app for sending changes only the text of the button, unless the menu has other actions then", "[handoff][send_label]")
 {
     const auto read = [](const std::string &file) {
         fs::ifstream in(fs::path(ONSLICER_SOURCE_DIR) / "src/slic3r/GUI" / file, std::ios::binary);
