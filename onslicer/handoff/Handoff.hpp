@@ -1,8 +1,9 @@
 #ifndef onslicer_handoff_Handoff_hpp_
 #define onslicer_handoff_Handoff_hpp_
 
-// The fork never starts a print. It writes the sliced plates to a file and opens that file in software the vendor
-// supports: the official Bambu Studio, or Bambu Connect. This part knows no GUI, so all of it can be tested.
+// The fork writes the sliced plates to a file and opens that file in software the vendor supports: the official Bambu
+// Studio, or Bambu Connect. With the third choice, Here, nothing is handed over: upstream's own print path runs, see
+// NoPrint.hpp. This part knows no GUI, so all of it can be tested.
 // Paths and names are UTF-8 strings.
 
 #include "../process/Guard.hpp"
@@ -18,7 +19,7 @@
 
 namespace Slic3r { namespace Onslicer {
 
-enum class Target { Ask, Studio, Connect };
+enum class Target { Ask, Studio, Connect, Here };
 
 // The words in the settings file. Anything else reads as Ask.
 std::string to_string(Target target);

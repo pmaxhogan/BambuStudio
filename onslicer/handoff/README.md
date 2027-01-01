@@ -1,12 +1,18 @@
 # Print hand-off
 
-The fork starts no print and sends no file to a printer. The print and send buttons export the sliced plate, or all
+By default the fork starts no print and sends no file to a printer. The print and send buttons export the sliced plate, or all
 plates, as `.gcode.3mf` into a temporary folder and open it in the official Bambu Studio or in Bambu Connect. The user
 picks the AMS slots and starts the print there. The target is a row in the preferences, group "Onslicer".
 
 The changed places in upstream files are in onslicer/HOOKS.md. There are two locks: the actions are rerouted, and the
 functions that start a print, or upload a file to a printer or a print server, refuse, in case upstream adds another way
 to them.
+
+## Print from this app
+
+The third choice lets upstream's own print path run: its menu, its dialogs, its calls and its messages, unchanged. The fork
+adds nothing to it. One function decides, `prints_here()` in NoPrint.cpp, and every lock asks it each time. It reads the
+saved choice and says yes only when that is exactly `here`.
 
 ## Filament sync (AMS)
 
@@ -27,7 +33,8 @@ filtered. tests/onslicer/handoff/test_hooks.cpp checks both after each merge.
 
 ## Settings
 
-`onslicer/settings.json` in the settings folder, section `handoff`: `target` is `ask`, `studio` or `connect`.
+`onslicer/settings.json` in the settings folder, section `handoff`: `target` is `ask`, `studio`, `connect` or
+`here`. Anything else counts as `ask`, and the locks stay closed.
 `studio_path` and `connect_path` name an app that is not in its normal place. A path that is set there is the only
 choice: if it is wrong, nothing is opened. Tests put a stub there.
 

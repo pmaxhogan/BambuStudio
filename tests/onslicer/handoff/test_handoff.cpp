@@ -8,6 +8,8 @@
 #include "onslicer/update/AskAgain.hpp"
 #include "onslicer/process/DiskFile.hpp"
 
+#include "libslic3r/Utils.hpp"
+
 #include <boost/filesystem.hpp>
 #include <boost/filesystem/fstream.hpp>
 
@@ -54,6 +56,7 @@ TEST_CASE("The target setting survives a round trip", "[handoff]")
         CHECK(target_from_string(to_string(t)) == t);
     CHECK(target_from_string("") == Target::Ask);
     CHECK(target_from_string("something else") == Target::Ask);
+    CHECK(target_from_string("here") == Target::Here);
 }
 
 TEST_CASE("The Bambu Connect URL is the one on the vendor's page", "[handoff]")
@@ -112,6 +115,7 @@ TEST_CASE("A target is found, configured or missing", "[handoff]")
     CHECK_FALSE(find_target(none, Target::Studio));
     CHECK_FALSE(find_target(none, Target::Connect));
     CHECK_FALSE(find_target(none, Target::Ask));
+    for (const char *path : { "", "/opt/stub.app" }) CHECK_FALSE(find_target(none, Target::Here, path)); // no other app
     CHECK(find_target(none, Target::Studio, "/opt/stub.app") == "/opt/stub.app");
     CHECK_FALSE(find_target(none, Target::Studio, "/opt/missing.app"));
 
@@ -142,6 +146,7 @@ TEST_CASE("Opening runs one command, and none for a file that is not there", "[h
     CHECK_FALSE(open_in_target(system, Target::Studio, "/Applications/BambuStudio.app", "/tmp/missing.gcode.3mf", "a", error));
     CHECK_FALSE(error.empty());
     CHECK_FALSE(open_in_target(system, Target::Ask, "/Applications/BambuStudio.app", "/tmp/a.gcode.3mf", "a", error));
+    CHECK_FALSE(open_in_target(system, Target::Here, "/Applications/BambuStudio.app", "/tmp/a.gcode.3mf", "a", error));
     CHECK(ran.size() == 1);
 }
 
@@ -530,6 +535,92 @@ TEST_CASE("Settings of a normal depth are read", "[handoff][settings]")
     CHECK(settings.set("handoff", "target", "studio"));
     CHECK(settings.get("handoff").size() == 2);
     CHECK(log.text().empty());
+}
+
+namespace {
+
+// A settings folder of its own for the locks.
+struct ChosenFolder
+{
+    TempFolder         temp;
+    const ForkSettings settings{ temp.path };
+    ChosenFolder() { Slic3r::set_data_dir(temp.path.string()); }
+    ~ChosenFolder() { Slic3r::set_data_dir({}); }
+    void write(const std::string &text) const
+    {
+        fs::create_directories(settings.file().parent_path());
+        fs::ofstream(settings.file(), std::ios::binary) << text;
+    }
+};
+
+// What every lock does while nothing but the two old choices, or no good choice, is stored.
+void check_locked()
+{
+    CHECK_FALSE(prints_here());
+    CHECK(refuse_print("test"));
+    CHECK(refuse_upload("test", "Bracket", true));
+    CHECK(refuse_upload("test", "verify_job", true));
+    CHECK_FALSE(refuse_upload("test", "verify_job", false));
+}
+
+} // namespace
+
+TEST_CASE("Only the third choice, stored as it is written here, lets this app print", "[handoff][noprint]")
+{
+    LogText            log; // and not the console
+    const ChosenFolder folder;
+    SECTION("no settings folder yet") { Slic3r::set_data_dir({}); check_locked(); }
+    SECTION("no file") { check_locked(); }
+    SECTION("no choice in the file") { REQUIRE(folder.settings.set("handoff", "studio_path", "here")); check_locked(); }
+    SECTION("the other choices and unknown words")
+    {
+        for (const char *word : { "ask", "studio", "connect", "", "Here", "HERE", " here", "here ", "here\n", "her", "heres", "this", "true", "1" }) {
+            INFO(word);
+            REQUIRE(folder.settings.set("handoff", "target", word));
+            check_locked();
+        }
+        REQUIRE(folder.settings.set("handoff", "target", std::string("here\0", 5)));
+        check_locked();
+    }
+    SECTION("a value that is no text")
+    {
+        for (const char *value : { "true", "1", "null", "[\"here\"]", "{\"here\":true}" }) {
+            INFO(value);
+            REQUIRE(folder.settings.set("handoff", "target", nlohmann::json::parse(value)));
+            check_locked();
+        }
+    }
+    SECTION("the word in another place")
+    {
+        for (const char *text : { "{\"target\":\"here\"}", "{\"handoff\":\"here\"}", "{\"handoff\":[\"target\",\"here\"]}", "{\"update\":{\"target\":\"here\"}}", "{\"handoff\":{\"Target\":\"here\"}}" }) {
+            INFO(text);
+            folder.write(text);
+            check_locked();
+        }
+    }
+    SECTION("a damaged file")
+    {
+        for (const char *text : { "", "here", "{\"handoff\":{\"target\":\"here\"}", "{\"handoff\":{\"target\":\"here\"}}}", "[{\"handoff\":{\"target\":\"here\"}}]" }) {
+            INFO(text);
+            folder.write(text);
+            check_locked();
+        }
+    }
+    SECTION("a folder in the place of the file") { fs::create_directories(folder.settings.file()); check_locked(); }
+    SECTION("the third choice, and back again")
+    {
+        REQUIRE(folder.settings.set("handoff", "target", to_string(Target::Here)));
+        CHECK(prints_here());
+        CHECK_FALSE(refuse_print("test"));
+        CHECK_FALSE(refuse_upload("test", "Bracket", true));
+        CHECK_FALSE(refuse_upload("test", "Bracket", false));
+        CHECK_FALSE(refuse_upload("test", "verify_job", false));
+        CHECK(log.text().empty());
+        for (const Target other : { Target::Studio, Target::Connect, Target::Ask }) {
+            REQUIRE(folder.settings.set("handoff", "target", to_string(other)));
+            check_locked(); // asked anew each time
+        }
+    }
 }
 
 TEST_CASE("Nothing is printed or uploaded, a LAN access code can still be checked", "[handoff][noprint]")
