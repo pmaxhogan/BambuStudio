@@ -27,6 +27,8 @@ add_library(onslicer_shell STATIC
     Trouble.hpp
     UpdateNotice.cpp
     UpdateNotice.hpp
+    UserAgent.cpp
+    UserAgent.hpp
     WhileOpen.cpp
     WhileOpen.hpp
     WholeFile.hpp
