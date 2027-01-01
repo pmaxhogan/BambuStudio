@@ -20,7 +20,7 @@ function of the app that may open one, such as load_project(), save_project() or
 
 | File | Function | Change | Why |
 |---|---|---|---|
-| .github/ISSUE_TEMPLATE/bug_report.yml | - | the fork's name, folders, process and releases, and that printers, accounts and the official app are Bambu Lab's business | "Report issue" leads here: a report about the fork stays with the fork. |
+| .github/ISSUE_TEMPLATE/bug_report.yml | - | the fork's name, folders, process and releases, that printers, accounts and the official app are Bambu Lab's business, and to look through the plain text log files before attaching them | "Report issue" leads here: a report about the fork stays with the fork. |
 | .github/ISSUE_TEMPLATE/config.yml | - | no contact links | Upstream's send people to Bambu Lab's support. |
 | src/slic3r/Config/Snapshot.cpp | include block, take_config_snapshot_cancel_on_error | `::Onslicer::ours(...)` around the message and the title of a snapshot that failed | The fork's name. This folder has no themed copies, so onslicer/theme/names.txt does not reach it. |
 | src/slic3r/GUI/AboutDialog.cpp | AboutDialog::AboutDialog | first line of the text: "Onslicer, a fork of Bambu Studio. Not made or supported by Bambu Lab." | The window says what this app is. Upstream's credits, copyright and links stay. |

@@ -111,6 +111,7 @@ body:
             * Linux: `$HOME/.config/Onslicer/log`
             If Onslicer still starts, you can also reach this directory from the application menu in `Help` -> `Show Configuration Folder`.
             You can zip the whole log directory, or just select the newest logs from when the issue happened and zip those.
+            The log files of this fork are plain text and may hold account or printer details, so look through them before you attach them.
 
         ### For **Crash / freeze** issues — also include a crash dump / report
           The file you need depends on your OS and on whether the app crashed or froze. Full guide:
