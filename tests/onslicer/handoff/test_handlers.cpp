@@ -134,7 +134,7 @@ TEST_CASE("What the rest of the app calls runs under the guard", "[handoff][hand
     CHECK(outside_of_guards(body(update, "    void finish()")) == "{m_exiting=true;;;;}");
     CHECK(outside_of_guards(body(handoff, "bool explain_no_print(wxWindow *parent)")) == "{if(prints_here())returnfalse;;returntrue;}");
     CHECK(outside_of_guards(body(handoff, "bool show_send_menu(")) == "{if(prints_here())returnfalse;;returntrue;}");
-    CHECK(outside_of_guards(body(handoff, "wxSizer *create_target_row(")) == "{auto*row=newwxBoxSizer(wxHORIZONTAL);;returnrow;}");
+    CHECK(outside_of_guards(body(handoff, "wxSizer *create_target_row(")) == "{auto*rows=newwxBoxSizer(wxVERTICAL);;returnrows;}");
     CHECK(places(handoff, "fill_target_row(").size() == 2); // itself and the one call
 }
 
@@ -145,7 +145,8 @@ TEST_CASE("Functions of the app that open windows stand outside of the guards", 
     const std::string update = read(UPDATE), handoff = read(HANDOFF);
     CHECK(outside_of_guards(body(handoff, "bool send_to(Plater *plater, bool all_plates)")) ==
           "{if(prints_here())returnfalse;if(!wxGetApp().check_send_print_version_policy())returntrue;Targettarget=Target::Ask;boolopened=false;;"
-          "returntrue;}");
+          "if(target!=Target::Here||!prints_here())returntrue;if(bambu_printer())returnfalse;"
+          "wxPostEvent(plater,SimpleEvent(EVT_GLTOOLBAR_SEND_GCODE));returntrue;}");
     CHECK(places(handoff, "check_send_print_version_policy()").size() == 1);
     CHECK(body(handoff, "void open_project_in_studio(Plater *plater)").find("    }, [&] { return plater->save_project() == wxID_YES; },\n") != std::string::npos);
     CHECK(places(handoff, "save_project()").size() == 1);
@@ -249,7 +250,7 @@ TEST_CASE("The row for the app shows what is saved", "[handoff][handlers]")
     const std::string row = body(read(HANDOFF), "void fill_target_row(");
     CHECK(places(row, "GetDropDown().Bind(").empty());
     CHECK(places(row, "box->Bind(wxEVT_COMBOBOX, ").size() == 1);
-    CHECK(row.find("if (i >= 0 && i < 3 && !save_target(parent, targets[i], changed)) box->SetSelection(row_of(target_setting()));") != std::string::npos);
+    CHECK(row.find("if (i >= 0 && i < int(std::size(targets)) && !save_target(parent, targets[i], changed)) box->SetSelection(row_of(target_setting()));") != std::string::npos);
 }
 
 // What report_started() returns is tested in tests/onslicer/update. Here: the user gets to read it.

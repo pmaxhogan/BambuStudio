@@ -45,7 +45,7 @@ void update_send_label();
 // The menu next to the print button. `select` gets a MainFrame::PrintSelectType and the text for the button.
 bool show_send_menu(wxWindow *parent, wxWindow *button, bool bambu_printer, std::function<void(int, const wxString &)> select);
 
-// The row "Send sliced plates to" for the preferences. `changed` runs after the setting was written.
+// The row "Send sliced plates to" for the preferences, with a note below. `changed` runs after the setting was written.
 wxSizer *create_target_row(wxWindow *parent, std::function<void()> changed);
 
 } // namespace Onslicer

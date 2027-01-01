@@ -84,8 +84,13 @@ TEST_CASE("Every lock asks the one function", "[handoff][hooks]")
         const auto found = bodies(actions, head);
         REQUIRE(found.size() == 1);
         CHECK(found.front().find("\n{\n    if (prints_here()) return false;\n") == 0);
-        CHECK(found.front().rfind("return false;") == found.front().find("return false;")); // no other way on
+        // The only other way on to upstream's code: the question saved the third choice, and the one function says so.
+        const std::string rest = found.front().substr(found.front().find("return false;") + 1);
+        CHECK((rest.find("return false;") != std::string::npos) == (head == "bool send_to("));
     }
+    const std::string send = bodies(actions, "bool send_to(").front(), ask = bodies(actions, "Target ask_target(").front();
+    CHECK(send.find("    if (target != Target::Here || !prints_here()) return true;\n    if (bambu_printer()) return false;\n") != std::string::npos);
+    CHECK(ask.find("return save_target(parent, Target::Here, update_send_label) ? Target::Here : Target::Ask;") != std::string::npos);
 
     fs::ifstream      in(fs::path(ONSLICER_SOURCE_DIR) / "onslicer/handoff/NoPrint.cpp", std::ios::binary);
     std::string       text((std::istreambuf_iterator<char>(in)), {});

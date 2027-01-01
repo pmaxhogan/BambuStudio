@@ -12,7 +12,8 @@ to them.
 
 The third choice lets upstream's own print path run: its menu, its dialogs, its calls and its messages, unchanged. The fork
 adds nothing to it. One function decides, `prints_here()` in NoPrint.cpp, and every lock asks it each time. It reads the
-saved choice and says yes only when that is exactly `here`.
+saved choice and says yes only when that is exactly `here`. Nothing opens the locks for one print: the button in the
+question "Send to ..." saves the choice first.
 
 ## Filament sync (AMS)
 
