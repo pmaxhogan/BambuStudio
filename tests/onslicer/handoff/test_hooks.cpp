@@ -60,30 +60,34 @@ std::string without_comments(const std::string &code)
     return out;
 }
 
-// Where the line begins that is this one statement and nothing else. A hook that is switched off by something around it,
-// like `if (false && ...)`, is another line.
-size_t line_with(const std::string &code, const std::string &statement)
+// Each line without the blanks around it.
+std::string trimmed_lines(const std::string &code)
 {
+    std::string out = "\n";
     for (size_t begin = 0; begin < code.size();) {
         const size_t end  = std::min(code.find('\n', begin), code.size());
         std::string  line = code.substr(begin, end - begin);
         line.erase(line.find_last_not_of(" \t") + 1);
         line.erase(0, line.find_first_not_of(" \t"));
-        if (line == statement) return begin;
+        out += line + "\n";
         begin = end + 1;
     }
-    return std::string::npos;
+    return out;
 }
 
-// A lock: `statement`, whole, is a line of its own before anything in `later`.
+// Where these whole lines are in trimmed_lines(). A hook that is switched off by something around it, like
+// `if (false && ...)`, is another line.
+size_t lines_with(const std::string &code, const std::string &statement) { return code.find("\n" + statement + "\n"); }
+
+// A lock: `statement`, whole, has its lines for itself before anything in `later`.
 void check_lock(const std::string &file, const std::string &head, const std::string &statement, const std::string &later, size_t count = 1)
 {
     INFO(file << ": " << head);
     const auto found = bodies(read(file), head);
     REQUIRE(found.size() == count);
     for (const std::string &body : found) {
-        const std::string code = without_comments(body);
-        const size_t      at = line_with(code, statement), action = code.find(later);
+        const std::string code = trimmed_lines(without_comments(body));
+        const size_t      at = lines_with(code, statement), action = code.find(later);
         REQUIRE(at != std::string::npos);
         REQUIRE(action != std::string::npos); // else upstream changed the function: look at it again
         CHECK(at < action);
@@ -109,11 +113,12 @@ void check_hook(const std::string &file, const std::string &head, const std::str
 TEST_CASE("A lock that is commented out or switched off is not found", "[handoff][hooks]")
 {
     const std::string lock = "if (refuse(\"a // b\")) return;";
-    CHECK(line_with(without_comments("{\n    " + lock + " // fork code\n"), lock) == 2);
+    CHECK(lines_with(trimmed_lines(without_comments("{\n    " + lock + " // fork code\n")), lock) == 2);
+    CHECK(lines_with(trimmed_lines("{\n    if (!store())\n        return false;\n"), "if (!store())\nreturn false;") == 2);
     for (const std::string off : { "// " + lock, "/* " + lock + " */", "/*\n" + lock + "\n*/", std::string("if (false && refuse(\"a // b\")) return;"), "if (false) " + lock,
                                    std::string("refuse(\"a // b\");") }) {
         INFO(off);
-        CHECK(line_with(without_comments("{\n    " + off + "\n"), lock) == std::string::npos);
+        CHECK(lines_with(trimmed_lines(without_comments("{\n    " + off + "\n")), lock) == std::string::npos);
     }
 }
 
@@ -134,7 +139,7 @@ TEST_CASE("Every action that would print or upload is rerouted", "[handoff][hook
         check_lock("Utils/CalibUtils.cpp", "bool CalibUtils::process_and_store_3mf(", "if (GUI::Onslicer::no_print(error_message)) return false;", later);
     // These three pass the refusal on, so that the page shows the message.
     for (const std::string fn : { "calib_flowrate(", "calib_generic_PA(", "calib_generic_auto_pa_cali(" })
-        check_hook("Utils/CalibUtils.cpp", "bool CalibUtils::" + fn, "if (!process_and_store_3mf(&model, full_config, params, error_message))\n        return false;", "send_to_print(");
+        check_lock("Utils/CalibUtils.cpp", "bool CalibUtils::" + fn, "if (!process_and_store_3mf(&model, full_config, params, error_message))\nreturn false;", "send_to_print(");
     check_lock("Utils/CalibUtils.cpp", "void CalibUtils::calib_PA(", "if (GUI::Onslicer::no_print(error_message)) return;", "command_start_pa_calibration");
     check_lock("Utils/CalibUtils.cpp", "void CalibUtils::calib_flowrate_X1C(", "if (GUI::Onslicer::no_print(error_message)) return;", "command_start_flow_ratio_calibration");
 }

@@ -235,7 +235,7 @@ void print_on_host(Plater *plater, bool all_plates)
             tell_later(plater, _L("Your choice is saved. On this printer, this app prints only the plate that is open. Choose the plate and press \"Print\"."));
         else
             wxPostEvent(plater, SimpleEvent(EVT_GLTOOLBAR_SEND_GCODE));
-    });
+    }, [&](const std::string &) { tell_later(plater, _L("Your choice is saved, but no print was started. Press \"Print\" to try again.")); });
 }
 
 } // namespace
