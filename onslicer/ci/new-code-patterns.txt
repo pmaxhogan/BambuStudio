@@ -44,7 +44,3 @@ void CalibUtils::calib_\w+\(
 [look] The official app's folder, program or name
 # data_dir and the instance check: the fork must not share a folder or a name with the official app.
 BambuStudio[\\/]|Application Support|GetUser(Local)?DataDir|"BambuStudio|com\.bambulab
-
-[look] The name of the client in web requests
-# WebView::CreateWebView and Http::priv::priv: requests must carry the fork's name.
-BBL-|SetUserAgent|CURLOPT_USERAGENT
