@@ -263,6 +263,11 @@ TEST_CASE("Nothing in the way of reading from the printer is hooked", "[handoff]
     }
 }
 
+TEST_CASE("A file opened for viewing that cannot be sent to a print host is told so", "[handoff][hooks]")
+{
+    check_hook("GUI/Plater.cpp", "void Plater::send_gcode_legacy(", "\n    if (p->model.objects.empty()) Onslicer::explain_viewed_file(this);", "p->model.objects.empty())\n        return;");
+}
+
 TEST_CASE("The log files are plain text", "[log][hooks]")
 {
     const std::string app = "GUI/GUI_App.cpp", head = "static LogEncOptions s_get_log_enc_opts()";

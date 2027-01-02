@@ -331,6 +331,14 @@ bool explain_no_print(wxWindow *parent)
     return true;
 }
 
+void explain_viewed_file(Plater *plater)
+{
+    guarded("the message about a file that was opened for viewing", [&] {
+        if (plater->only_gcode_mode() || plater->using_exported_file())
+            tell_later(plater, _L("Nothing was sent. A file that was opened only for viewing cannot be sent to this printer from this app. Open the project and slice it first."));
+    });
+}
+
 bool no_print(wxString &error_message)
 {
     if (prints_here()) return false;
