@@ -2,7 +2,6 @@
 #include "OptionsGroup.hpp"
 #include "onslicer/HandoffActions.hpp" // fork code
 #include "onslicer/Shell.hpp" // fork code
-#include "onslicer/shell/FileTypes.hpp" // fork code
 #include "GUI_App.hpp"
 #include "MainFrame.hpp"
 #include "Plater.hpp"
@@ -1064,7 +1063,7 @@ wxBoxSizer *PreferencesDialog::create_item_checkbox(wxString title, wxWindow *pa
         }
 
         #ifdef __WXMSW__
-        if (checkbox->GetValue() && Onslicer::uses_normal_settings_folder()) ::Onslicer::claim_file_type(param); // fork code
+        Onslicer::file_type_clicked(*checkbox, param); // fork code
         if (param == "associate_3mf") {
              bool pbool = app_config->get("associate_3mf") == "true" ? true : false;
              if (pbool) {

@@ -28,6 +28,7 @@
 #include "PickerIsOpen.hpp"
 #include "onslicer/handoff/ForkSettings.hpp"
 #include "onslicer/process/Guard.hpp"
+#include "onslicer/shell/FileTypes.hpp"
 #include "onslicer/shell/NativeDialog.hpp"
 #include "onslicer/shell/PlainLog.hpp"
 #include "onslicer/shell/SettingsFolder.hpp"
@@ -133,6 +134,24 @@ wxSizer *create_sharing_row(wxWindow *parent)
     auto *rows = new wxBoxSizer(wxVERTICAL);
     guarded("the row about sharing", [&] { fill_sharing_row(rows, parent); });
     return rows;
+}
+
+void file_type_clicked(::CheckBox &box, const std::string &setting)
+{
+    if (!box.GetValue() || !uses_normal_settings_folder())
+        return;
+    bool taken = true;
+#ifdef _WIN32
+    taken = ::Onslicer::claim_file_type(setting);
+#endif
+    if (taken)
+        return;
+    guarded("taking back the tick of a file type", [&] {
+        box.SetValue(false);
+        wxGetApp().app_config->set_bool(setting, false);
+        wxGetApp().app_config->save();
+    });
+    guarded("the message about a file type", [&] { tell_later(box.GetParent(), _L("The setting was not saved.")); });
 }
 
 bool a_dialog_is_open()

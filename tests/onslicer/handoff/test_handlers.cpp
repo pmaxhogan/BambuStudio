@@ -257,7 +257,9 @@ TEST_CASE("What the app calls in the tab, the preferences and the cut runs under
     CHECK(not_guarded(body(shell, "wxSizer *create_sharing_row(wxWindow *parent)")) == "{auto*rows=newwxBoxSizer(wxVERTICAL);returnrows;}");
     CHECK(places(shell, "fill_sharing_row(").size() == 2); // itself and the one call
     CHECK(not_guarded(body(cut, "void explain_cut(ImGuiWrapper &imgui)")) == "{}");
-    for (const char *function : { "void claim_file_type(", "void refresh_file_type(", "void untick_file_type(" }) CHECK(not_guarded(body(types, function)) == "{}");
+    for (const char *function : { "void refresh_file_type(", "void untick_file_type(" }) CHECK(not_guarded(body(types, function)) == "{}");
+    CHECK(not_guarded(body(types, "bool claim_file_type(")) == "{booltaken=false;returntaken;}");
+    CHECK(not_guarded(body(shell, "void file_type_clicked(")).find("if(taken)return;}") != std::string::npos);
     CHECK(not_guarded(body(read(HANDOFF), "wxString send_label(bool all_plates)")).find("{if(prints_here())returnall_plates?_L(\"Printall\"):_L(\"Printplate\");Targettarget=Target::Ask;if(target==Target::Ask)") == 0);
     CHECK(not_guarded(body(read("onslicer/handoff/NoPrint.cpp"), "bool refuse_print(const char *entry)")) == "{if(prints_here())returnfalse;returntrue;}");
     // A tab that was not finished does not go on in the background.

@@ -368,7 +368,22 @@ TEST_CASE("A step that cannot be written stops the ones after it", "[file_types]
         registry.refused.insert(at);
         tick_in(registry, L"3mf", COMMAND);
         CHECK(registry.value(type(L"3mf"), L"") == OTHER);
+        CHECK_FALSE(is_default(registry, L"3mf")); // so the tick goes back
     }
+}
+
+TEST_CASE("A tick stays only when the fork is the default for all of its endings", "[file_types]")
+{
+    Memory registry;
+    CHECK_FALSE(is_default(registry, L"step"));
+    Memory half = registry;
+    half.refused.insert({ type(L"stp"), L"" });
+    tick_in(half, L"step", COMMAND);
+    CHECK(half.value(type(L"step"), L"") == OURS);
+    CHECK_FALSE(is_default(half, L"step"));
+    tick_in(registry, L"step", COMMAND);
+    CHECK(is_default(registry, L"step"));
+    CHECK_FALSE(is_default(registry, L"3mf"));
 }
 
 TEST_CASE("The command Windows starts, and the settings that are file type boxes", "[file_types]")
@@ -391,10 +406,17 @@ TEST_CASE("The app's ticks go through the fork", "[file_types]")
     // Only the click that ticks a box takes a default over.
     std::ifstream     handler(std::string(ONSLICER_SOURCE_DIR) + "/src/slic3r/GUI/Preferences.cpp", std::ios::binary);
     const std::string click{ std::istreambuf_iterator<char>(handler), {} };
-    const size_t      claim = click.find("if (checkbox->GetValue() && Onslicer::uses_normal_settings_folder()) ::Onslicer::claim_file_type(param);");
+    const size_t      claim = click.find("Onslicer::file_type_clicked(*checkbox, param);");
     CHECK(claim != std::string::npos);
     CHECK(claim < click.find("wxGetApp().associate_files(L\"3mf\");"));
     CHECK(app.find("claim_file_type") == std::string::npos);
+    CHECK(app.find("file_type_clicked") == std::string::npos);
+    std::ifstream     source(std::string(ONSLICER_SOURCE_DIR) + "/src/slic3r/GUI/onslicer/Shell.cpp", std::ios::binary);
+    const std::string shell{ std::istreambuf_iterator<char>(source), {} };
+    const size_t      asks = shell.find("    if (!box.GetValue() || !uses_normal_settings_folder())\n        return;\n");
+    REQUIRE(asks != std::string::npos);
+    CHECK(asks < shell.find("taken = ::Onslicer::claim_file_type(setting);"));
+    CHECK(shell.find("wxGetApp().app_config->set_bool(setting, false);", asks) != std::string::npos); // upstream's code below the hook reads it
     // All three boxes say where Windows has the last word.
     std::ifstream      preferences(std::string(ONSLICER_SOURCE_DIR) + "/src/slic3r/GUI/Preferences.cpp", std::ios::binary);
     const std::string  boxes{ std::istreambuf_iterator<char>(preferences), {} };

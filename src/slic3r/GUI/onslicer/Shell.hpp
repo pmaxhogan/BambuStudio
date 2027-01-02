@@ -8,6 +8,7 @@
 class Notebook;
 class wxSizer;
 class wxWindow;
+class CheckBox;
 
 namespace Slic3r { namespace GUI {
 
@@ -33,6 +34,10 @@ bool presets_are_shared();
 
 // The row for the preferences that turns sharing on or off. It counts from the next start on.
 wxSizer *create_sharing_row(wxWindow *parent);
+
+// After a click on a box of the preferences. One that was ticked for a file type takes the default on Windows. When that does
+// not work, the box and its setting go back, and the user is told. Does nothing for other boxes.
+void file_type_clicked(::CheckBox &box, const std::string &setting);
 
 // A dialog waits for the user, or the app is busy with a project. Nothing else may change the project or load one then.
 bool a_dialog_is_open();

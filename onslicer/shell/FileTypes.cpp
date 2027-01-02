@@ -140,6 +140,14 @@ bool unregister_file_type(Registry &registry, const std::wstring &extension)
     return changed;
 }
 
+bool is_default(const Registry &registry, const std::wstring &extension)
+{
+    for (const std::wstring &one : extensions_of(extension))
+        if (registry.value(key_of(one), L"") != std::wstring(FILE_TYPE_ID))
+            return false;
+    return true;
+}
+
 #ifdef _WIN32
 namespace {
 
@@ -249,15 +257,19 @@ std::wstring command_of_this_program()
 
 } // namespace
 
-void claim_file_type(const std::string &setting)
+bool claim_file_type(const std::string &setting)
 {
+    bool taken = false;
     Slic3r::Onslicer::guarded("taking a file type", [&] {
         const std::wstring extension = extension_of_setting(setting), command = command_of_this_program();
+        taken                        = extension.empty();
         if (extension.empty() || command.empty())
             return;
         WindowsRegistry registry = real_file_types();
         tell_windows(tick_in(registry, extension, command));
+        taken = is_default(registry, extension);
     });
+    return taken;
 }
 
 void refresh_file_type(const std::wstring &extension)
