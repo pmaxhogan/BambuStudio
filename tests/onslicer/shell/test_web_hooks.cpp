@@ -22,6 +22,21 @@ TEST_CASE("The bundled pages do not look at the user agent", "[hooks]")
     }
 }
 
+// After a change of the theme the app gives every web view its user agent again. The window with the check keeps its name.
+TEST_CASE("A change of the theme leaves the check's window its name", "[hooks]")
+{
+    boost::filesystem::ifstream in(boost::filesystem::path(ONSLICER_SOURCE_DIR) / "src/slic3r/GUI/Widgets/WebView.cpp", std::ios::binary);
+    const std::string           text((std::istreambuf_iterator<char>(in)), {});
+    const size_t                begin = text.find("void WebView::RecreateAll()");
+    REQUIRE(begin != std::string::npos);
+    const std::string body = text.substr(begin, text.find("\n}", begin) - begin);
+    size_t set = 0, kept = 0;
+    for (size_t at = body.find("SetUserAgent("); at != std::string::npos; at = body.find("SetUserAgent(", at + 1)) ++set;
+    for (size_t at = body.find("    webView->SetUserAgent(Slic3r::GUI::Onslicer::keep_own_name(webView, "); at != std::string::npos; at = body.find("    webView->SetUserAgent(Slic3r::GUI::Onslicer::keep_own_name(webView, ", at + 1)) ++kept;
+    CHECK(set == 1);
+    CHECK(kept == 1);
+}
+
 // Windows keeps the data of a web view in a folder that the maker of the view chooses. new_web_view() and WebView.cpp name
 // the one of the fork.
 TEST_CASE("Web views are made in two places only", "[webdata][hooks]")

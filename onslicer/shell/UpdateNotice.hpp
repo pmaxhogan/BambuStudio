@@ -2,9 +2,12 @@
 #define ONSLICER_UPDATE_NOTICE_HPP
 
 // Decides when to tell the user that linked parts have a newer version in Onshape. Not about updates of the app.
+// The same news is told once: again only when the number for a project has changed.
 
 #include <map>
 #include <string>
+
+#include <boost/filesystem/path.hpp>
 
 namespace Onslicer {
 
@@ -30,6 +33,8 @@ private:
     int                        m_total = 0;
     std::map<std::string, int> m_projects;
     std::string                m_open;
+    // What was told for a project. As paths: on Windows both kinds of slashes occur.
+    std::map<boost::filesystem::path, int> m_told;
 };
 
 } // namespace Onslicer

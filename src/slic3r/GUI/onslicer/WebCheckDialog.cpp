@@ -23,6 +23,13 @@ static const char *const SITE = "onshape.com";
 // The name of this app in the user agent of the window.
 static const char *const OWN_NAME = "Onslicer/" SLIC3R_VERSION " (fork of Bambu Studio " SLIC3R_VERSION ")";
 
+wxString keep_own_name(const wxWindow *view, const wxString &upstream)
+{
+    if (dynamic_cast<const WebCheckDialog *>(view->GetParent()) == nullptr)
+        return upstream;
+    return wxString::FromUTF8(Slic3r::Onslicer::own_user_agent(into_u8(upstream), OWN_NAME));
+}
+
 WebCheckDialog::WebCheckDialog(wxWindow *parent, const std::string &url, const std::string &cookie, Done done)
     : wxDialog(parent, wxID_ANY, "Onshape", wxDefaultPosition, wxDefaultSize, wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER)
     , m_url(wxString::FromUTF8(url))

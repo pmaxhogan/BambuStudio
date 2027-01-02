@@ -36,6 +36,8 @@ press = main 80% in #000000
 # The dark partner of #EDFAF2 in StateColor.cpp: behind the chosen row of a list and in a box with the focus. Its green is
 # too weak for the rule that finds greens, so a test looks at the partners.
 #283232 = main 12% in #2D2D31
+# Behind the chosen row in the window that picks a filament, light theme. Also too weak for that rule.
+#EEF8F2 = main 8% in #FFFFFF
 # Buttons and links, other shades
 #01AE42 = main
 #30DD70 = hover

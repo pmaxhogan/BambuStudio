@@ -8,9 +8,11 @@
 
 #include "libslic3r/onslicer/Json.hpp"
 
+#include <chrono>
 #include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <utility>
 
 namespace Slic3r { namespace Onslicer {
@@ -57,7 +59,11 @@ Found look(const fs::path &file, json &all)
 
 Found read(const fs::path &file, json &all)
 {
-    const Found found = look(file, all);
+    Found found = look(file, all);
+    if (found == Found::Unreadable) {
+        before_second_read()();
+        found = look(file, all);
+    }
     if (found != Found::Settings) log_refused(file, found);
     return found;
 }
@@ -76,6 +82,12 @@ fs::path name_for_broken(const fs::path &file)
 }
 
 } // namespace
+
+std::function<void()> &before_second_read()
+{
+    static std::function<void()> wait = [] { std::this_thread::sleep_for(std::chrono::milliseconds(30)); };
+    return wait;
+}
 
 ForkSettings::ForkSettings(const fs::path &data_dir) : m_file(data_dir / "onslicer" / "settings.json") {}
 

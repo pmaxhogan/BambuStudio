@@ -63,7 +63,7 @@ TEST_CASE("The colors of the fork can be read, and none is a green", "[theme]")
     CHECK(read("onslicer/shell/branding/images/BambuStudio.svg").find(to_text(table.main)) != std::string::npos);
     for (const auto &[green, color] : table.colors) {
         INFO(to_text(green) << " -> " << to_text(color));
-        CHECK((is_green(green) || green == 0x283232)); // a dark partner, see "The dark partner of a green has no green in it"
+        CHECK((is_green(green) || green == 0x283232 || green == 0xEEF8F2)); // too weak for the rule, see the table
         if (green == color)
             continue; // "keep"
         CHECK_FALSE(is_green(color));
@@ -100,7 +100,7 @@ TEST_CASE("The colors of the fork can be read, and none is a green", "[theme]")
     CHECK(contrast(dark_ground, at(0x34C400)) > 3.);
     CHECK(contrast(dark_ground, at(0x50E81D)) > 4.1);
     CHECK(contrast(0x1F1F1F, at(0xB6F34F)) > 6.); // dark text on it
-    for (Rgb tint : { 0xEDFAF2, 0xEBF9F0, 0xDBFDE7, 0xDBFCE8, 0xDBFDD5, 0xD8EAD2 })
+    for (Rgb tint : { 0xEDFAF2, 0xEBF9F0, 0xDBFDE7, 0xDBFCE8, 0xDBFDD5, 0xD8EAD2, 0xEEF8F2 })
         CHECK(contrast(text, at(tint)) > 9.);
     for (Rgb tint : { 0x2B4036, 0x1F3529, 0x283232 })
         CHECK(contrast(light_text, at(tint)) > 9.);
@@ -525,10 +525,10 @@ TEST_CASE("The dark theme still has an answer of its own for each tint", "[theme
 {
     // StateColor.cpp: light color -> dark color. Two greens that became one blue would lose a line of it.
     const std::string text = recolor(read("src/slic3r/GUI/Widgets/StateColor.cpp"), theme());
-    const std::regex  line(R"~(\n    \{"(#[0-9A-F]{6})", *"#[0-9A-F]{6}"\})~");
+    const std::regex  line(R"~(\n    \{"(#[0-9A-F]{6})", *"#[0-9A-F]{6}"\})~", std::regex::icase);
     std::set<std::string> seen;
     for (std::sregex_iterator it(text.begin(), text.end(), line), none; it != none; ++it)
-        CHECK(seen.insert((*it)[1]).second);
+        CHECK(seen.insert(to_text(Rgb(std::stoul((*it)[1].str().substr(1), nullptr, 16)))).second);
     CHECK(seen.size() > 20);
     // The ground of the version in the About window stands on a picture in the main color. The dark theme must not change it.
     const Rgb main = theme().main, ground = theme().colors.at(0x00AF42);
@@ -542,13 +542,13 @@ TEST_CASE("The dark partner of a green has no green in it", "[theme]")
     // StateColor.cpp writes the light color as "#RRGGBB" or by a name from StateColor.hpp. Weak greens count here too.
     const Table       table = theme();
     const std::string names = read("src/slic3r/GUI/Widgets/StateColor.hpp"), text = read("src/slic3r/GUI/Widgets/StateColor.cpp");
-    const std::regex  line(R"~(\n    \{(?:ThemeColor::(\w+)|"#([0-9A-F]{6})"), *"#([0-9A-F]{6})"\})~");
+    const std::regex  line(R"~(\n    \{(?:ThemeColor::(\w+)|"#([0-9A-F]{6})"), *"#([0-9A-F]{6})"\})~", std::regex::icase);
     const auto        number = [](const std::string &hex) { return Rgb(std::stoul(hex, nullptr, 16)); };
     int               partners = 0;
     for (std::sregex_iterator it(text.begin(), text.end(), line), none; it != none; ++it) {
         std::string light = (*it)[2];
         if (std::smatch found; (*it)[1].matched) {
-            if (!std::regex_search(names, found, std::regex("wxColour " + (*it)[1].str() + R"(\{ONSLICER_([0-9A-F]{6})\})")))
+            if (!std::regex_search(names, found, std::regex("wxColour " + (*it)[1].str() + R"(\{ONSLICER_([0-9A-F]{6})\})", std::regex::icase)))
                 continue; // not a color of the theme
             light = found[1];
         }

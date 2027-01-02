@@ -60,6 +60,49 @@ std::string without_comments(const std::string &code)
     return out;
 }
 
+// Without what the preprocessor leaves out for a condition that is written as 0, false, 1 or true, and without the lines of
+// the conditions themselves. Not seen: a name that is never defined, as in `#ifdef NEVER`; raw strings; and a block that a
+// condition of the language switches off, as in `if (false) {`.
+std::string without_dead_code(const std::string &code)
+{
+    struct Chain
+    {
+        bool off;  // the branch here is left out
+        bool sure; // one branch so far is taken in every case
+    };
+    const auto is_false = [](const std::string &c) { return c == "0" || c == "(0)" || c == "false" || c == "(false)" || c.rfind("0 &&", 0) == 0; };
+    const auto is_true  = [](const std::string &c) { return c == "1" || c == "(1)" || c == "true" || c == "(true)"; };
+    std::string        out;
+    std::vector<Chain> open;
+    for (size_t begin = 0; begin < code.size();) {
+        const size_t      end  = std::min(code.find('\n', begin), code.size());
+        const std::string line = code.substr(begin, end - begin);
+        begin                  = end + 1;
+        std::string  word, condition;
+        const size_t hash = line.find_first_not_of(" \t");
+        if (hash != std::string::npos && line[hash] == '#') {
+            size_t at = std::min(line.find_first_not_of(" \t", hash + 1), line.size());
+            while (at < line.size() && line[at] >= 'a' && line[at] <= 'z') word += line[at++];
+            condition = line.substr(at);
+            condition.erase(0, condition.find_first_not_of(" \t"));
+            condition.erase(condition.find_last_not_of(" \t") + 1);
+        }
+        if (word == "if" || word == "ifdef" || word == "ifndef") {
+            open.push_back({ word == "if" && is_false(condition), word == "if" && is_true(condition) });
+        } else if (word == "elif" && !open.empty()) {
+            open.back().off  = open.back().sure || is_false(condition);
+            open.back().sure = open.back().sure || is_true(condition);
+        } else if (word == "else" && !open.empty()) {
+            open.back().off = open.back().sure;
+        } else if (word == "endif" && !open.empty()) {
+            open.pop_back();
+        } else if (std::none_of(open.begin(), open.end(), [](const Chain &c) { return c.off; })) {
+            out += line + "\n";
+        }
+    }
+    return out;
+}
+
 // Each line without the blanks around it.
 std::string trimmed_lines(const std::string &code)
 {
@@ -76,8 +119,20 @@ std::string trimmed_lines(const std::string &code)
 }
 
 // Where these whole lines are in trimmed_lines(). A hook that is switched off by something around it, like
-// `if (false && ...)`, is another line.
-size_t lines_with(const std::string &code, const std::string &statement) { return code.find("\n" + statement + "\n"); }
+// `if (false && ...)`, is another line. A condition on the line before would switch it off too: that line has to end a
+// statement or a block, or open one.
+size_t lines_with(const std::string &code, const std::string &statement)
+{
+    for (size_t at = code.find("\n" + statement + "\n"); at != std::string::npos; at = code.find("\n" + statement + "\n", at + 1)) {
+        const size_t last = code.find_last_not_of('\n', at);
+        if (last == std::string::npos || std::string(";{}:").find(code[last]) != std::string::npos)
+            return at;
+        const size_t begin = code.rfind('\n', last) + 1;
+        if (code[begin] == '#')
+            return at;
+    }
+    return std::string::npos;
+}
 
 // A lock: `statement`, whole, has its lines for itself before anything in `later`.
 void check_lock(const std::string &file, const std::string &head, const std::string &statement, const std::string &later, size_t count = 1)
@@ -86,7 +141,7 @@ void check_lock(const std::string &file, const std::string &head, const std::str
     const auto found = bodies(read(file), head);
     REQUIRE(found.size() == count);
     for (const std::string &body : found) {
-        const std::string code = trimmed_lines(without_comments(body));
+        const std::string code = trimmed_lines(without_dead_code(without_comments(body)));
         const size_t      at = lines_with(code, statement), action = code.find(later);
         REQUIRE(at != std::string::npos);
         REQUIRE(action != std::string::npos); // else upstream changed the function: look at it again
@@ -101,7 +156,8 @@ void check_hook(const std::string &file, const std::string &head, const std::str
     const auto found = bodies(read(file), head);
     REQUIRE(found.size() == count);
     for (const std::string &body : found) {
-        const size_t at = body.find(hook), action = body.find(later);
+        const std::string code = without_dead_code(without_comments(body));
+        const size_t      at = code.find(hook), action = code.find(later);
         REQUIRE(at != std::string::npos);
         REQUIRE(action != std::string::npos); // else upstream changed the function: look at it again
         CHECK(at < action);
@@ -116,9 +172,18 @@ TEST_CASE("A lock that is commented out or switched off is not found", "[handoff
     CHECK(lines_with(trimmed_lines(without_comments("{\n    " + lock + " // fork code\n")), lock) == 2);
     CHECK(lines_with(trimmed_lines("{\n    if (!store())\n        return false;\n"), "if (!store())\nreturn false;") == 2);
     for (const std::string off : { "// " + lock, "/* " + lock + " */", "/*\n" + lock + "\n*/", std::string("if (false && refuse(\"a // b\")) return;"), "if (false) " + lock,
-                                   std::string("refuse(\"a // b\");") }) {
+                                   std::string("refuse(\"a // b\");"), "if (false)\n        " + lock, "if (0) // off\n\n        " + lock,
+                                   "#if 0\n    " + lock + "\n#endif", "#if 0\n#ifdef X\n#endif\n    " + lock + "\n#else\n#endif", "#if (0)\n    " + lock + "\n#endif",
+                                   "#if 0 && defined(X)\n    " + lock + "\n#endif", "#ifdef X\n#elif 0\n    " + lock + "\n#endif",
+                                   "#if 1\n    x();\n#else\n    " + lock + "\n#endif" }) {
         INFO(off);
-        CHECK(lines_with(trimmed_lines(without_comments("{\n    " + off + "\n")), lock) == std::string::npos);
+        CHECK(lines_with(trimmed_lines(without_dead_code(without_comments("{\n    " + off + "\n"))), lock) == std::string::npos);
+    }
+    for (const std::string on : { "#if 0\n    x();\n#endif\n    " + lock, "#if 0\n    x();\n#else\n    " + lock + "\n#endif",
+                                  "x();\n    " + lock, "#if 1\n    " + lock + "\n#else\n#endif", "#if 0 || defined(X)\n    " + lock + "\n#endif",
+                                  "#if 0\n#elif defined(X)\n    " + lock + "\n#endif" }) {
+        INFO(on);
+        CHECK(lines_with(trimmed_lines(without_dead_code(without_comments("{\n    " + on + "\n"))), lock) != std::string::npos);
     }
 }
 
@@ -213,6 +278,33 @@ TEST_CASE("Nothing in the way of reading from the printer is hooked", "[handoff]
         for (const std::string &body : found)
             CHECK(body.find("Onslicer::") == std::string::npos);
     }
+}
+
+TEST_CASE("A file opened for viewing that cannot be sent to a print host is told so", "[handoff][hooks]")
+{
+    check_lock("GUI/Plater.cpp", "void Plater::send_gcode_legacy(", "if (p->model.objects.empty()) Onslicer::explain_viewed_file(this);",
+               "p->model.objects.empty())\nreturn;");
+    // Only for a file that was opened for viewing, and the words the user reads.
+    check_lock("GUI/onslicer/HandoffActions.cpp", "void explain_viewed_file(",
+               "if (plater->only_gcode_mode() || plater->using_exported_file())\n"
+               "tell_later(plater, _L(\"Nothing was sent. A file that was opened only for viewing cannot be sent to this printer from this app. "
+               "Open the project and slice it first.\"));",
+               "});");
+}
+
+TEST_CASE("The log files are plain text", "[log][hooks]")
+{
+    const std::string app = "GUI/GUI_App.cpp", head = "static LogEncOptions s_get_log_enc_opts()";
+    check_lock(app, head, "enc_options.enc_type = LogEncOptions::LOG_ENC_NONE;", "if (enc_options.enc_type == ");
+    // Nothing gives it another value, in neither kind of build.
+    const std::string code  = without_dead_code(without_comments(bodies(read(app), head).front()));
+    const auto        count = [&code](const std::string &what) {
+        size_t n = 0;
+        for (size_t at = code.find(what); at != std::string::npos; at = code.find(what, at + 1)) ++n;
+        return n;
+    };
+    CHECK(count("enc_type = ") == 2);
+    CHECK(count("enc_type = LogEncOptions::LOG_ENC_NONE;") == 2);
 }
 
 // As the README says. If the fork is to stop it one day, this is the test to change.

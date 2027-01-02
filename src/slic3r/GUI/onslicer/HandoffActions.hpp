@@ -32,6 +32,10 @@ void open_project_in_studio(Plater *plater);
 // For actions that have no file here to hand over, like a print from the printer's own storage.
 bool explain_no_print(wxWindow *parent);
 
+// For upstream's upload to a print host when there is no model: a file opened only for viewing gets a message, because
+// upstream then returns without one.
+void explain_viewed_file(Plater *plater);
+
 // For functions that report an error as text. The text is set when it returns true.
 bool no_print(wxString &error_message);
 
