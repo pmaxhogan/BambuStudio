@@ -199,6 +199,44 @@ TEST_CASE("Project id in the link data", "[linkfile]")
     fs::remove_all(folder);
 }
 
+// Somebody else's project can have any bytes there, and the app asks these functions each second.
+TEST_CASE("Damaged link data is refused or read, and never throws", "[linkfile][damaged]")
+{
+    const fs::path folder = fs::temp_directory_path() / fs::unique_path("onslicer-link-%%%%%%%%");
+    const fs::path file   = link_file(folder);
+    fs::create_directories(file.parent_path());
+    const std::string good = R"({"schema":"onslicer.link/1","project_id":"p_1","links":[{"id":"l_1","request_key":"k1","bind":{"guids":["g\u00e4"],"not_this":["a",1.5e3]}},{"id":null,"x":true}]})";
+
+    std::vector<std::string> damaged;
+    for (size_t at = 0; at < good.size(); ++at) {
+        damaged.push_back(good.substr(0, at)); // cut off
+        damaged.push_back(good.substr(0, at) + good.substr(at + 1));
+        for (const char c : { '\0', '"', '\\', '{', '}', '[', ']', ',', ':', '9', '\x80', '\xff' })
+            damaged.push_back(good.substr(0, at) + c + good.substr(at + 1));
+    }
+    size_t refused = 0;
+    for (const std::string &text : damaged) {
+        std::string what = "the links";
+        try {
+            const std::string links = current_links(text, { "l_1" });
+            link_trouble(true, text, links);
+            refused += links.empty();
+            if (!links.empty() && !nlohmann::json::parse(links)["links"].is_array())
+                FAIL_CHECK("not what the engine reads: " << links);
+            what = "the file";
+            boost::nowide::ofstream(file.string(), std::ios::binary).write(text.data(), std::streamsize(text.size()));
+            read_project_id(file);
+            std::vector<std::string> entries{ R"({"id":"l_new","request_key":"k1"})" };
+            drop_replaced_links(file, entries, [](const std::string &) { return false; });
+        } catch (const std::exception &problem) {
+            FAIL_CHECK(what << " threw " << problem.what());
+        }
+    }
+    CHECK(refused > damaged.size() / 2);
+    CHECK(refused < damaged.size()); // some are still JSON
+    fs::remove_all(folder);
+}
+
 TEST_CASE("The links that the open project has now", "[linkfile]")
 {
     using nlohmann::json;
