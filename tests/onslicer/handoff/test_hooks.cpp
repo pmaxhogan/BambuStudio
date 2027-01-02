@@ -60,30 +60,44 @@ std::string without_comments(const std::string &code)
     return out;
 }
 
-// Without what stands in `#if 0`, up to its #else or #endif.
+// Without what the preprocessor leaves out for a condition that is written as 0, false, 1 or true, and without the lines of
+// the conditions themselves. Not seen: a name that is never defined, as in `#ifdef NEVER`; raw strings; and a block that a
+// condition of the language switches off, as in `if (false) {`.
 std::string without_dead_code(const std::string &code)
 {
-    std::string out;
-    int         dead = 0; // how many #if are open inside of the `#if 0`, itself counted
+    struct Chain
+    {
+        bool off;  // the branch here is left out
+        bool sure; // one branch so far is taken in every case
+    };
+    const auto is_false = [](const std::string &c) { return c == "0" || c == "(0)" || c == "false" || c == "(false)" || c.rfind("0 &&", 0) == 0; };
+    const auto is_true  = [](const std::string &c) { return c == "1" || c == "(1)" || c == "true" || c == "(true)"; };
+    std::string        out;
+    std::vector<Chain> open;
     for (size_t begin = 0; begin < code.size();) {
         const size_t      end  = std::min(code.find('\n', begin), code.size());
         const std::string line = code.substr(begin, end - begin);
-        const size_t      at   = line.find_first_not_of(" \t");
-        std::string       word = at == std::string::npos || line[at] != '#' ? std::string() : line.substr(at + 1);
-        word.erase(0, word.find_first_not_of(" \t"));
-        word.erase(word.find_last_not_of(" \t") + 1);
-        begin = end + 1;
-        if (dead == 0) {
-            if (word == "if 0" || word == "if false")
-                dead = 1;
-            else
-                out += line + "\n";
-        } else if (word.rfind("if", 0) == 0) {
-            ++dead;
-        } else if (word.rfind("endif", 0) == 0) {
-            --dead;
-        } else if (dead == 1 && (word.rfind("else", 0) == 0 || word.rfind("elif", 0) == 0)) {
-            dead = 0;
+        begin                  = end + 1;
+        std::string  word, condition;
+        const size_t hash = line.find_first_not_of(" \t");
+        if (hash != std::string::npos && line[hash] == '#') {
+            size_t at = std::min(line.find_first_not_of(" \t", hash + 1), line.size());
+            while (at < line.size() && line[at] >= 'a' && line[at] <= 'z') word += line[at++];
+            condition = line.substr(at);
+            condition.erase(0, condition.find_first_not_of(" \t"));
+            condition.erase(condition.find_last_not_of(" \t") + 1);
+        }
+        if (word == "if" || word == "ifdef" || word == "ifndef") {
+            open.push_back({ word == "if" && is_false(condition), word == "if" && is_true(condition) });
+        } else if (word == "elif" && !open.empty()) {
+            open.back().off  = open.back().sure || is_false(condition);
+            open.back().sure = open.back().sure || is_true(condition);
+        } else if (word == "else" && !open.empty()) {
+            open.back().off = open.back().sure;
+        } else if (word == "endif" && !open.empty()) {
+            open.pop_back();
+        } else if (std::none_of(open.begin(), open.end(), [](const Chain &c) { return c.off; })) {
+            out += line + "\n";
         }
     }
     return out;
@@ -159,12 +173,15 @@ TEST_CASE("A lock that is commented out or switched off is not found", "[handoff
     CHECK(lines_with(trimmed_lines("{\n    if (!store())\n        return false;\n"), "if (!store())\nreturn false;") == 2);
     for (const std::string off : { "// " + lock, "/* " + lock + " */", "/*\n" + lock + "\n*/", std::string("if (false && refuse(\"a // b\")) return;"), "if (false) " + lock,
                                    std::string("refuse(\"a // b\");"), "if (false)\n        " + lock, "if (0) // off\n\n        " + lock,
-                                   "#if 0\n    " + lock + "\n#endif", "#if 0\n#ifdef X\n#endif\n    " + lock + "\n#else\n#endif" }) {
+                                   "#if 0\n    " + lock + "\n#endif", "#if 0\n#ifdef X\n#endif\n    " + lock + "\n#else\n#endif", "#if (0)\n    " + lock + "\n#endif",
+                                   "#if 0 && defined(X)\n    " + lock + "\n#endif", "#ifdef X\n#elif 0\n    " + lock + "\n#endif",
+                                   "#if 1\n    x();\n#else\n    " + lock + "\n#endif" }) {
         INFO(off);
         CHECK(lines_with(trimmed_lines(without_dead_code(without_comments("{\n    " + off + "\n"))), lock) == std::string::npos);
     }
     for (const std::string on : { "#if 0\n    x();\n#endif\n    " + lock, "#if 0\n    x();\n#else\n    " + lock + "\n#endif",
-                                  "x();\n    " + lock }) {
+                                  "x();\n    " + lock, "#if 1\n    " + lock + "\n#else\n#endif", "#if 0 || defined(X)\n    " + lock + "\n#endif",
+                                  "#if 0\n#elif defined(X)\n    " + lock + "\n#endif" }) {
         INFO(on);
         CHECK(lines_with(trimmed_lines(without_dead_code(without_comments("{\n    " + on + "\n"))), lock) != std::string::npos);
     }
@@ -265,7 +282,14 @@ TEST_CASE("Nothing in the way of reading from the printer is hooked", "[handoff]
 
 TEST_CASE("A file opened for viewing that cannot be sent to a print host is told so", "[handoff][hooks]")
 {
-    check_hook("GUI/Plater.cpp", "void Plater::send_gcode_legacy(", "\n    if (p->model.objects.empty()) Onslicer::explain_viewed_file(this);", "p->model.objects.empty())\n        return;");
+    check_lock("GUI/Plater.cpp", "void Plater::send_gcode_legacy(", "if (p->model.objects.empty()) Onslicer::explain_viewed_file(this);",
+               "p->model.objects.empty())\nreturn;");
+    // Only for a file that was opened for viewing, and the words the user reads.
+    check_lock("GUI/onslicer/HandoffActions.cpp", "void explain_viewed_file(",
+               "if (plater->only_gcode_mode() || plater->using_exported_file())\n"
+               "tell_later(plater, _L(\"Nothing was sent. A file that was opened only for viewing cannot be sent to this printer from this app. "
+               "Open the project and slice it first.\"));",
+               "});");
 }
 
 TEST_CASE("The log files are plain text", "[log][hooks]")
