@@ -1074,7 +1074,10 @@ class Sync(Case):
         self.assertIn("mirror-error", self.state["issues"][0]["body"])
 
     def conflict(self):
-        self.report("skipped", STATE="conflict", CONFLICTS='["a.cpp"]')
+        self.assertEqual(self.report("skipped", STATE="conflict", CONFLICTS='["a.cpp"]'), 0, self.output)
+
+    def issue(self):
+        """The tracking issue as the last run left it. Every run reads the state again, so do not keep it."""
         return self.state["issues"][0]
 
     def wait(self, **env):
@@ -1082,38 +1085,38 @@ class Sync(Case):
         self.assertEqual(self.report("skipped", **{**values, **env}), 0, self.output)
 
     def test_a_wait_keeps_what_is_known_about_the_merge(self):
-        issue = self.conflict()
-        body = issue["body"]
+        self.conflict()
+        body = self.issue()["body"]
         self.wait()
-        self.assertEqual((issue["state"], issue["body"], issue["comments"]), ("open", body, 0), self.output)
+        self.assertEqual((self.issue()["state"], self.issue()["body"], self.issue()["comments"]), ("open", body, 0), self.output)
 
     def test_a_skipped_release_during_a_wait_keeps_the_conflict(self):
-        issue = self.conflict()
+        self.conflict()
         self.wait(SKIPPED="v02.09.02.66")
         for part in ("conflicts with the fork", "a.cpp", "Pull request: #3", "onslicer-sync/v" + NEW, "skipped-v02.09.02.66"):
-            self.assertIn(part, issue["body"])
+            self.assertIn(part, self.issue()["body"])
         self.wait()
-        self.assertNotIn("skipped-", issue["body"])
-        self.assertIn("conflicts with the fork", issue["body"])
+        self.assertNotIn("skipped-", self.issue()["body"])
+        self.assertIn("conflicts with the fork", self.issue()["body"])
 
     def test_a_failed_prepare_keeps_what_is_known_about_the_merge(self):
-        issue = self.conflict()
+        self.conflict()
         self.wait(STATE="", TAG="", CURRENT="", TARGET_SHA="")
         for part in ("failed before it could merge", "conflicts with the fork", "a.cpp", "Pull request: #3"):
-            self.assertIn(part, issue["body"])
+            self.assertIn(part, self.issue()["body"])
         self.wait()
-        self.assertEqual(issue["state"], "open", self.output)
-        self.assertNotIn("failed before it could merge", issue["body"])
-        self.assertIn("conflicts with the fork", issue["body"])
+        self.assertEqual(self.issue()["state"], "open", self.output)
+        self.assertNotIn("failed before it could merge", self.issue()["body"])
+        self.assertIn("conflicts with the fork", self.issue()["body"])
 
     def test_a_mirror_error_that_is_gone_leaves_the_issue_at_the_next_run(self):
-        issue = self.conflict()
+        self.conflict()
         self.wait(MIRROR="error")
-        self.assertIn("mirror-error", issue["body"])
-        self.assertIn("conflicts with the fork", issue["body"])
+        self.assertIn("mirror-error", self.issue()["body"])
+        self.assertIn("conflicts with the fork", self.issue()["body"])
         self.wait()
-        self.assertNotIn("mirror", issue["body"].split("```json")[0])
-        self.assertIn("conflicts with the fork", issue["body"])
+        self.assertNotIn("mirror", self.issue()["body"].split("```json")[0])
+        self.assertIn("conflicts with the fork", self.issue()["body"])
 
     def test_an_issue_with_nothing_true_left_is_closed_during_a_wait(self):
         self.wait(MIRROR="error")
@@ -1121,22 +1124,22 @@ class Sync(Case):
         self.assertEqual(self.state["issues"][0]["state"], "closed", self.output)
 
     def test_a_wait_leaves_an_issue_from_before_the_marks(self):
-        issue = self.conflict()
-        issue["body"] = re.sub(r"<!-- /?problem.*?-->\n", "", issue["body"])
-        body = issue["body"]
+        self.conflict()
+        body = re.sub(r"<!-- /?problem.*?-->\n", "", self.issue()["body"])
+        self.issue()["body"] = body
         self.wait()
-        self.assertEqual((issue["state"], issue["body"]), ("open", body), self.output)
+        self.assertEqual((self.issue()["state"], self.issue()["body"]), ("open", body), self.output)
 
     def test_a_wait_says_that_a_conflict_of_an_earlier_commit_is_not_checked_again(self):
         note = "This was found for an earlier commit and is not checked again while the sync waits."
-        issue = self.conflict()
+        self.conflict()
         for tag in ("v" + NEW, "v" + NEW, "v02.09.04.10"):  # a newer commit, then a newer version too
             self.wait(TAG=tag, TARGET_SHA="c")
-            self.assertEqual((issue["state"], issue["body"].count(note)), ("open", 1), self.output)
+            self.assertEqual((self.issue()["state"], self.issue()["body"].count(note)), ("open", 1), self.output)
             for part in ("conflicts with the fork", "a.cpp", '"target_commit": "a"', "Pull request: #3"):
-                self.assertIn(part, issue["body"])
+                self.assertIn(part, self.issue()["body"])
         self.wait(TAG="v02.09.04.10", CURRENT="v" + NEW, TARGET_SHA="c")
-        self.assertEqual(issue["state"], "closed", "the fork has that version now")
+        self.assertEqual(self.issue()["state"], "closed", "the fork has that version now")
 
     def test_a_wait_takes_no_old_facts_when_it_keeps_no_problem(self):
         self.wait(REASON="7")
@@ -1145,11 +1148,11 @@ class Sync(Case):
         self.assertIn("Mirror master", self.state["issues"][0]["body"])
 
     def test_the_failed_jobs_of_a_wait_replace_the_kept_ones(self):
-        issue = self.conflict()
+        self.conflict()
         self.state["jobs"]["7"] = [job("Mirror master", "failure")]
         self.wait(MIRROR="error")
         for part in ("Mirror master", "a.cpp", "conflicts with the fork"):
-            self.assertIn(part, issue["body"])
+            self.assertIn(part, self.issue()["body"])
 
     def runner_wait(self, **env):
         self.state["jobs"]["7"] = [job(MAC, "cancelled", 0)]
@@ -1157,27 +1160,26 @@ class Sync(Case):
         self.assertEqual(self.report("cancelled", days=1, **env), 0, self.output)
 
     def test_a_wait_for_a_runner_drops_the_conflict(self):
-        issue = self.conflict()
+        self.conflict()
         self.runner_wait()
-        self.assertEqual(issue["state"], "closed", self.output)
+        self.assertEqual(self.issue()["state"], "closed", self.output)
 
     def test_a_wait_for_a_runner_keeps_a_red_build_of_the_same_commit_only(self):
         self.state["jobs"]["7"] = [job(MAC, "failure")]
         self.assertEqual(self.report("failure"), 0, self.output)
-        issue = self.state["issues"][0]
         self.runner_wait()
-        self.assertEqual(issue["state"], "open", self.output)
-        self.assertIn("red-v" + NEW, issue["body"])
+        self.assertEqual(self.issue()["state"], "open", self.output)
+        self.assertIn("red-v" + NEW, self.issue()["body"])
         self.runner_wait(SHA="c")
-        self.assertEqual(issue["state"], "closed", self.output)
+        self.assertEqual(self.issue()["state"], "closed", self.output)
 
     def test_a_merge_that_was_built_drops_the_conflict(self):
         for land in ("waits", "moved"):
             with self.subTest(land):
                 self.setUp()
-                issue = self.conflict()
+                self.conflict()
                 self.assertEqual(self.report("success", LAND=land), 0, self.output)
-                self.assertEqual(issue["state"], "closed", self.output)
+                self.assertEqual(self.issue()["state"], "closed", self.output)
                 self.assertNotIn("in sync", " ".join(self.called("issue", "close")[-1]))
 
     def test_the_days_of_a_wait_are_those_of_the_oldest_waiting_commit(self):
