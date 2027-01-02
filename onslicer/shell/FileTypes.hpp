@@ -59,7 +59,8 @@ bool register_file_type(Registry &registry, const std::wstring &extension, const
 // No tick any more. A default that is still the fork's goes back to the remembered program, or goes when there is none;
 // another program's default stays. The fork's entry under "Open with" goes, and its program id when no file type has it.
 bool unregister_file_type(Registry &registry, const std::wstring &extension);
-// The fork is the user's default now, with "step" for both endings.
+// The user's part of the registry names the fork as the default, with "step" for both endings. Another app that the user chose
+// in the settings of Windows still comes first, and is not seen here.
 bool is_default(const Registry &registry, const std::wstring &extension);
 
 #ifdef _WIN32
@@ -82,7 +83,7 @@ private:
 };
 
 // On the real file types, for the program that runs, and Windows is told of a change. claim_file_type() is for the
-// click that ticks a box: false when the fork is not the default after it. Other settings are ignored, with true.
+// click that ticks a box: false when is_default() does not hold after it. Other settings are ignored, with true.
 bool claim_file_type(const std::string &setting);
 void refresh_file_type(const std::wstring &extension);
 void untick_file_type(const std::wstring &extension);
