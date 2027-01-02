@@ -100,8 +100,11 @@ cmd_state() {
       echo -n "GitHub had no runner for try $attempt of $cap."
       head=$sha
       # cmd_retry asks the same: off onslicer only the branch's present commit gets another try.
-      [ "$branch" = onslicer ] || head=$(gh api "repos/$repo/branches/$branch" --jq .commit.sha 2> /dev/null || true)
-      if [ -n "$head" ] && [ "$head" != "$sha" ]; then
+      # gh prints the text of an error to stdout too: only the exit code tells.
+      [ "$branch" = onslicer ] || head=$(gh api "repos/$repo/branches/$branch" --jq .commit.sha 2> /dev/null) || head=
+      if [ -z "$head" ]; then
+        echo " GitHub did not say where the branch \`$branch\` is, so it is not known whether another try starts."
+      elif [ "$head" != "$sha" ]; then
         echo " The branch \`$branch\` has moved on, so no further try starts for this commit."
       elif [ "$branch" = onslicer ]; then
         echo " The next try starts by itself within about an hour."
@@ -142,7 +145,7 @@ cmd_quiet() {
 }
 
 cmd_retry() {
-  local workflow runs id attempt branch conclusion sha lost
+  local workflow runs id attempt branch conclusion sha lost head
   for workflow in onslicer-ci.yml onslicer-branch-checks.yml onslicer-sync-upstream.yml; do
     # Only the newest run of each kind. An older one was replaced by it.
     runs=$(gh api "repos/$repo/actions/workflows/$workflow/runs?per_page=100" --jq "$KEY $RUNS"' | group_by(key) |
@@ -151,10 +154,15 @@ cmd_retry() {
     while read -r id attempt branch conclusion sha; do
       [ -n "$id" ] || continue
       # Macs are scarce: none for the old state of a work branch.
-      if [ "$branch" != onslicer ] &&
-        [ "$(gh api "repos/$repo/branches/$branch" --jq .commit.sha 2> /dev/null || true)" != "$sha" ]; then
-        echo "$workflow $id ($branch): the branch has moved on or is gone"
-        continue
+      if [ "$branch" != onslicer ]; then
+        head=$(gh api "repos/$repo/branches/$branch" --jq .commit.sha 2> /dev/null) || head=
+        if [ -z "$head" ]; then
+          echo "$workflow $id ($branch): GitHub did not say where the branch is. Left for the next time"
+          continue
+        elif [ "$head" != "$sha" ]; then
+          echo "$workflow $id ($branch): the branch has moved on"
+          continue
+        fi
       fi
       if [ "$attempt" -ge "$(cap_for "$branch")" ]; then
         echo "$workflow $id ($branch): $conclusion, no tries left after $attempt"

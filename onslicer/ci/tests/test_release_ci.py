@@ -1382,6 +1382,19 @@ class Retry(Case):
         self.assertIn("has moved on, so no further try starts", self.output)
         self.assertNotIn("starts by itself", self.output)
 
+    def test_an_error_for_the_branch_is_not_a_branch_that_moved(self):
+        self.state["runs"] = [self.run_of(10, "a", branch="fork-shell")]
+        self.state["broken"] = ["/branches/"]
+        self.state["error_body"] = '{"message":"Server Error"}'
+        self.assertEqual(self.run_script("lost-runner.sh", "state", "10", "1"), 0, self.output)
+        self.assertIn("it is not known whether another try starts", self.output)
+        self.assertNotIn("has moved on", self.output)
+        self.assertNotIn("starts by itself", self.output)
+        self.assertEqual(self.run_script("lost-runner.sh", "retry"), 0, self.output)
+        self.assertIn("GitHub did not say where the branch is", self.output)
+        self.assertNotIn("has moved on", self.output)
+        self.assertEqual(self.reruns(), [])
+
     def test_a_real_failure_is_left_alone(self):
         self.state["jobs"]["10"].append(job(WINDOWS, "failure", number=2))
         self.state["runs"][0]["conclusion"] = "failure"
