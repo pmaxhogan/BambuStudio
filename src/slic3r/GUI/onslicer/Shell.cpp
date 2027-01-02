@@ -162,9 +162,18 @@ void add_onshape_tab(Notebook *tabs)
 {
     if (!wxGetApp().is_editor())
         return;
+    OnshapePanel *panel = nullptr;
     guarded("making the Onshape tab", [&] {
-        tabs->AddPage(new OnshapePanel(tabs), OnshapePanel::TITLE, std::string("tab_onshape_active"), std::string("tab_onshape_active"), false);
-    }, [](const std::string &why) {
+        panel = new OnshapePanel(tabs);
+        tabs->AddPage(panel, OnshapePanel::TITLE, std::string("tab_onshape_active"), std::string("tab_onshape_active"), false);
+    }, [&](const std::string &why) {
+        // Its timer runs already, and would start the engine.
+        guarded("taking away the Onshape tab", [&] {
+            if (panel != nullptr && tabs->FindPage(panel) == wxNOT_FOUND)
+                panel->Destroy();
+            else if (panel != nullptr)
+                panel->window_closes(); // the tabs know it, so it stays, and does nothing
+        });
         tell_later(nullptr, _L("The Onshape tab could not be opened. Restart Onslicer to try again."));
         ::Onslicer::open_plain_log(boost::filesystem::path(data_dir()) / "log"); // the tab opens it otherwise
         ::Onslicer::plain_log("the Onshape tab could not be made: " + why);
