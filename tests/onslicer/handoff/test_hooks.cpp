@@ -60,6 +60,35 @@ std::string without_comments(const std::string &code)
     return out;
 }
 
+// Without what stands in `#if 0`, up to its #else or #endif.
+std::string without_dead_code(const std::string &code)
+{
+    std::string out;
+    int         dead = 0; // how many #if are open inside of the `#if 0`, itself counted
+    for (size_t begin = 0; begin < code.size();) {
+        const size_t      end  = std::min(code.find('\n', begin), code.size());
+        const std::string line = code.substr(begin, end - begin);
+        const size_t      at   = line.find_first_not_of(" \t");
+        std::string       word = at == std::string::npos || line[at] != '#' ? std::string() : line.substr(at + 1);
+        word.erase(0, word.find_first_not_of(" \t"));
+        word.erase(word.find_last_not_of(" \t") + 1);
+        begin = end + 1;
+        if (dead == 0) {
+            if (word == "if 0" || word == "if false")
+                dead = 1;
+            else
+                out += line + "\n";
+        } else if (word.rfind("if", 0) == 0) {
+            ++dead;
+        } else if (word.rfind("endif", 0) == 0) {
+            --dead;
+        } else if (dead == 1 && (word.rfind("else", 0) == 0 || word.rfind("elif", 0) == 0)) {
+            dead = 0;
+        }
+    }
+    return out;
+}
+
 // Each line without the blanks around it.
 std::string trimmed_lines(const std::string &code)
 {
@@ -76,8 +105,20 @@ std::string trimmed_lines(const std::string &code)
 }
 
 // Where these whole lines are in trimmed_lines(). A hook that is switched off by something around it, like
-// `if (false && ...)`, is another line.
-size_t lines_with(const std::string &code, const std::string &statement) { return code.find("\n" + statement + "\n"); }
+// `if (false && ...)`, is another line. A condition on the line before would switch it off too: that line has to end a
+// statement or a block, or open one.
+size_t lines_with(const std::string &code, const std::string &statement)
+{
+    for (size_t at = code.find("\n" + statement + "\n"); at != std::string::npos; at = code.find("\n" + statement + "\n", at + 1)) {
+        const size_t last = code.find_last_not_of('\n', at);
+        if (last == std::string::npos || std::string(";{}:").find(code[last]) != std::string::npos)
+            return at;
+        const size_t begin = code.rfind('\n', last) + 1;
+        if (code[begin] == '#')
+            return at;
+    }
+    return std::string::npos;
+}
 
 // A lock: `statement`, whole, has its lines for itself before anything in `later`.
 void check_lock(const std::string &file, const std::string &head, const std::string &statement, const std::string &later, size_t count = 1)
@@ -86,7 +127,7 @@ void check_lock(const std::string &file, const std::string &head, const std::str
     const auto found = bodies(read(file), head);
     REQUIRE(found.size() == count);
     for (const std::string &body : found) {
-        const std::string code = trimmed_lines(without_comments(body));
+        const std::string code = trimmed_lines(without_dead_code(without_comments(body)));
         const size_t      at = lines_with(code, statement), action = code.find(later);
         REQUIRE(at != std::string::npos);
         REQUIRE(action != std::string::npos); // else upstream changed the function: look at it again
@@ -101,7 +142,8 @@ void check_hook(const std::string &file, const std::string &head, const std::str
     const auto found = bodies(read(file), head);
     REQUIRE(found.size() == count);
     for (const std::string &body : found) {
-        const size_t at = body.find(hook), action = body.find(later);
+        const std::string code = without_dead_code(without_comments(body));
+        const size_t      at = code.find(hook), action = code.find(later);
         REQUIRE(at != std::string::npos);
         REQUIRE(action != std::string::npos); // else upstream changed the function: look at it again
         CHECK(at < action);
@@ -116,9 +158,15 @@ TEST_CASE("A lock that is commented out or switched off is not found", "[handoff
     CHECK(lines_with(trimmed_lines(without_comments("{\n    " + lock + " // fork code\n")), lock) == 2);
     CHECK(lines_with(trimmed_lines("{\n    if (!store())\n        return false;\n"), "if (!store())\nreturn false;") == 2);
     for (const std::string off : { "// " + lock, "/* " + lock + " */", "/*\n" + lock + "\n*/", std::string("if (false && refuse(\"a // b\")) return;"), "if (false) " + lock,
-                                   std::string("refuse(\"a // b\");") }) {
+                                   std::string("refuse(\"a // b\");"), "if (false)\n        " + lock, "if (0) // off\n\n        " + lock,
+                                   "#if 0\n    " + lock + "\n#endif", "#if 0\n#ifdef X\n#endif\n    " + lock + "\n#else\n#endif" }) {
         INFO(off);
-        CHECK(lines_with(trimmed_lines(without_comments("{\n    " + off + "\n")), lock) == std::string::npos);
+        CHECK(lines_with(trimmed_lines(without_dead_code(without_comments("{\n    " + off + "\n"))), lock) == std::string::npos);
+    }
+    for (const std::string on : { "#if 0\n    x();\n#endif\n    " + lock, "#if 0\n    x();\n#else\n    " + lock + "\n#endif",
+                                  "x();\n    " + lock }) {
+        INFO(on);
+        CHECK(lines_with(trimmed_lines(without_dead_code(without_comments("{\n    " + on + "\n"))), lock) != std::string::npos);
     }
 }
 
