@@ -7,6 +7,7 @@
 #include <fstream>
 #include <regex>
 #include <sstream>
+#include <utility>
 
 #include "onslicer/process/Guard.hpp"
 #include "onslicer/shell/PlainLog.hpp"
@@ -21,6 +22,9 @@ static std::string read(const fs::path &file)
     text << stream.rdbuf();
     return text.str();
 }
+
+// Handlers, threads and destructors write into it.
+static_assert(noexcept(plain_log(std::declval<const std::string &>())), "a line in the log may not end the app");
 
 TEST_CASE("The plain log has the time of each line and does not grow without end", "[log]")
 {
