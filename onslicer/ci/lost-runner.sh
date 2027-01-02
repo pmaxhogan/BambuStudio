@@ -83,21 +83,31 @@ real_failures() { cmd_failed "$1" "$2" | jq -r --arg skip "$BOOKKEEPING" 'select
 cap_for() { if [[ $1 == onslicer || $1 == merge-staging || $1 == dependabot/* ]]; then echo "$MAX_ATTEMPTS"; else echo "$MAX_ATTEMPTS_OTHER"; fi; }
 
 cmd_state() {
-  local run=$1 attempt=$2 lost facts branch since cap
+  local run=$1 attempt=$2 lost facts branch sha head since cap
   lost=$(lost_jobs "$run" "$attempt") || exit 1
   if [ -z "$lost" ]; then
     echo "No job was dropped for lack of a runner."
     exit 4
   fi
-  facts=$(gh api "repos/$repo/actions/runs/$run" --jq '"\(.created_at) \(.head_branch)"')
-  read -r since branch <<< "$facts"
+  facts=$(gh api "repos/$repo/actions/runs/$run" --jq '"\(.created_at) \(.head_branch) \(.head_sha)"')
+  read -r since branch sha <<< "$facts"
   since=$(TZ=America/Chicago date -d "$since" '+%b %-d, %-I:%M %p CT')
   cap=$(cap_for "$branch")
   {
     if [ "$attempt" -lt "$cap" ]; then
       echo "### Waiting for a macOS runner since $since"
       echo
-      echo "GitHub had no runner for try $attempt of $cap. The next try starts by itself within about an hour."
+      echo -n "GitHub had no runner for try $attempt of $cap."
+      head=$sha
+      # cmd_retry asks the same: off onslicer only the branch's present commit gets another try.
+      [ "$branch" = onslicer ] || head=$(gh api "repos/$repo/branches/$branch" --jq .commit.sha 2> /dev/null || true)
+      if [ -n "$head" ] && [ "$head" != "$sha" ]; then
+        echo " The branch \`$branch\` has moved on, so no further try starts for this commit."
+      elif [ "$branch" = onslicer ]; then
+        echo " The next try starts by itself within about an hour."
+      else
+        echo " The next try starts by itself within about an hour, if the branch is still at this commit then."
+      fi
     else
       echo "### No macOS runner since $since"
       echo

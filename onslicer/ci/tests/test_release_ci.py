@@ -1323,6 +1323,16 @@ class Retry(Case):
         self.assertEqual(self.run_script("lost-runner.sh", "retry"), 0, self.output)
         self.assertEqual(self.reruns(), [])
 
+    def test_no_next_try_is_promised_when_the_branch_has_moved(self):
+        self.state["runs"] = [self.run_of(10, "a", branch="fork-shell")]
+        self.state["branches"]["fork-shell"] = "a"
+        self.assertEqual(self.run_script("lost-runner.sh", "state", "10", "1"), 0, self.output)
+        self.assertIn("if the branch is still at this commit then", self.output)
+        self.state["branches"]["fork-shell"] = "b"
+        self.assertEqual(self.run_script("lost-runner.sh", "state", "10", "1"), 0, self.output)
+        self.assertIn("has moved on, so no further try starts", self.output)
+        self.assertNotIn("starts by itself", self.output)
+
     def test_a_real_failure_is_left_alone(self):
         self.state["jobs"]["10"].append(job(WINDOWS, "failure", number=2))
         self.state["runs"][0]["conclusion"] = "failure"
