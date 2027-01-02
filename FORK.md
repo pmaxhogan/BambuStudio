@@ -194,6 +194,8 @@ The search only knows the patterns in `onslicer/ci/new-code-patterns.txt`: it lo
 5. Conflict, red build or any other problem: the PR stays open with the label
    `needs-manual-merge`, and one issue, "Upstream sync needs attention", says what to do.
    The issue is updated in place and closes itself when the sync works again.
+   While the sync waits for a staging branch, or when `prepare` failed, the issue keeps what was
+   found about the merge. If `onslicer` or upstream has moved since, it says that this is not checked again.
    `onslicer/ci/FIX-SYNC.md` is the playbook for the fix. A fix goes to the same branch and
    lands only when the same checks are green.
 

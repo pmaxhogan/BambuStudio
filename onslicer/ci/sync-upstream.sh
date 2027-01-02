@@ -398,6 +398,8 @@ cmd_report() {
   # This run cannot say how the merge ends: "waits" (for a staging branch), "runner", or
   # "prepare" (that job failed).
   local unknown="" kept="" section k carried=""
+  local kept_tag kept_commit earlier
+  local note="This was found for an earlier commit and is not checked again while the sync waits."
   # Every day, because a person may have pushed the last merge.
   disable_inherited || echo "::warning::The inherited workflows could not be checked."
   # The marks around a problem let a later run take it over while it cannot check the merge.
@@ -510,25 +512,35 @@ gh workflow run onslicer-retry-lost-runner.yml --repo $GITHUB_REPOSITORY
   fi
   old_kind=$(sed -n 's/^<!-- kind: \(.*\) -->.*/\1/p' <<< "$old")
 
-  # What the last run that could check the merge said about it stays true while the merge is
-  # the same: the same version into the same commit. Every other problem is asked anew above.
+  # What the last run that could check the merge said about it stays while this run cannot.
+  # When the fork or upstream has moved since then, the problem says that nobody has looked
+  # again. A version that the fork has by now is no problem any more. Every other problem is
+  # asked anew above.
   if [ -n "$unknown" ] && [ -n "$old" ]; then
     kept=$(sed -n '/^```json$/,/^```$/p' <<< "$old" | sed '/^```/d')
-    if jq -e --arg tag "$TAG" --arg commit "${TARGET_SHA:-}" '.tag == $tag and .target_commit == $commit' \
-        <<< "${kept:-null}" > /dev/null; then
+    kept_tag=$(jq -r '.tag // empty' <<< "$kept" || true)
+    kept_commit=$(jq -r '.target_commit // empty' <<< "$kept" || true)
+    # A failed prepare job may not know the tag or the commit.
+    earlier=false
+    if [ -n "${TAG:-}" ] && [ "$kept_tag" != "$TAG" ]; then earlier=true; fi
+    if [ -n "${TARGET_SHA:-}" ] && [ "$kept_commit" != "$TARGET_SHA" ]; then earlier=true; fi
+    if [[ -n $kept_tag && $kept_tag > ${CURRENT:-} ]]; then
       for k in $old_kind; do
         case $k in
           # A build that waits for a runner is of a merge that was made, checked and pushed.
-          conflict-"$TAG" | version-"$TAG" | markers-"$TAG" | token-"$TAG" | new-workflow-"$TAG" | push-"$TAG")
+          conflict-v* | version-v* | markers-v* | token-v* | new-workflow-v* | push-v*)
             [ "$unknown" != runner ] || continue ;;
           # What was said about a built commit says nothing about another one.
-          red-"$TAG" | land*-"$TAG")
+          red-v* | land*-v*)
             [ "$unknown" != runner ] || [ "$(jq -r .merge_commit <<< "$kept")" = "$SHA" ] || continue ;;
-          no-runner-"$TAG") [ "$unknown" = runner ] || continue ;;
+          no-runner-v*) { [ "$unknown" = runner ] && [ "$earlier" = false ]; } || continue ;;
           *) continue ;;
         esac
         section=$(awk -v mark="<!-- problem: $k -->" '$0 == mark { on = 1 } on { print } on && $0 == "<!-- /problem -->" { exit }' <<< "$old")
         [ -n "$section" ] || continue
+        if [ "$unknown" != runner ] && [ "$earlier" = true ] && [[ $section != *"$note"* ]]; then
+          section=$(awk -v note="$note" '{ print } !put && /^### / { print ""; print note; put = 1 }' <<< "$section")
+        fi
         kind="$kind $k"
         problems="$problems$section"$'\n\n'
         carried=1

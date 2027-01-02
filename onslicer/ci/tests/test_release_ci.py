@@ -1127,10 +1127,16 @@ class Sync(Case):
         self.wait()
         self.assertEqual((issue["state"], issue["body"]), ("open", body), self.output)
 
-    def test_a_wait_does_not_keep_a_conflict_of_another_commit(self):
+    def test_a_wait_says_that_a_conflict_of_an_earlier_commit_is_not_checked_again(self):
+        note = "This was found for an earlier commit and is not checked again while the sync waits."
         issue = self.conflict()
-        self.wait(TARGET_SHA="c")
-        self.assertEqual(issue["state"], "closed", self.output)
+        for tag in ("v" + NEW, "v" + NEW, "v02.09.04.10"):  # a newer commit, then a newer version too
+            self.wait(TAG=tag, TARGET_SHA="c")
+            self.assertEqual((issue["state"], issue["body"].count(note)), ("open", 1), self.output)
+            for part in ("conflicts with the fork", "a.cpp", '"target_commit": "a"', "Pull request: #3"):
+                self.assertIn(part, issue["body"])
+        self.wait(TAG="v02.09.04.10", CURRENT="v" + NEW, TARGET_SHA="c")
+        self.assertEqual(issue["state"], "closed", "the fork has that version now")
 
     def test_a_wait_takes_no_old_facts_when_it_keeps_no_problem(self):
         self.wait(REASON="7")

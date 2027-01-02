@@ -39,6 +39,10 @@ The JSON block in the body has:
 | `failed_jobs` | Name and log page of each failed job. |
 | `run` | The workflow run. |
 
+While the sync waits for a staging branch, or after a failed `prepare` job, a problem can stay from an earlier run,
+with the JSON block of that run. When it says "This was found for an earlier commit and is not checked again while the
+sync waits", find out whether it is still there before you fix it.
+
 | `kind` | What to do |
 |---|---|
 | `conflict-<tag>` | Step 2, then 4. |
