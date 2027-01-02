@@ -396,7 +396,7 @@ cmd_report() {
   # The merge is not done yet. With nothing to report, that is not the same as "in sync".
   local pending=false
   # Nothing was learned about the merge today: "waits" (for a staging branch) or "runner".
-  local unknown="" kept="" section k
+  local unknown="" kept="" section k carried=""
   # Every day, because a person may have pushed the last merge.
   disable_inherited || echo "::warning::The inherited workflows could not be checked."
   # The marks around a problem let a later run take it over while it cannot check the merge.
@@ -528,9 +528,8 @@ gh workflow run onslicer-retry-lost-runner.yml --repo $GITHUB_REPOSITORY
         [ -n "$section" ] || continue
         kind="$kind $k"
         problems="$problems$section"$'\n\n'
+        carried=1
       done
-    else
-      kept=""
     fi
   fi
 
@@ -559,10 +558,12 @@ gh workflow run onslicer-retry-lost-runner.yml --repo $GITHUB_REPOSITORY
     --arg tag "${TAG:-}" --arg base_tag "${CURRENT:-}" --arg fix_branch "${BRANCH:-}" --arg merge_commit "${SHA:-}" \
     --arg pr "${PR:-}" --arg run "$RUN_URL" --argjson conflicting_files "${CONFLICTS:-[]}" --argjson failed_jobs "$failed" \
     '$ARGS.named')
-  # A run that waits has no branch, pull request or files: those of the kept problem stay.
+  # A run that cannot check the merge has no branch, pull request or files: those of a kept
+  # problem stay. A run that waits for a runner has its own.
   local pr=${PR:-}
-  if [ "$unknown" = waits ] && [ -n "$kept" ] && [[ $kind =~ -$TAG ]]; then
-    facts=$(jq --arg kind "$kind" --arg run "$RUN_URL" '.kind = $kind | .run = $run' <<< "$kept")
+  if [ -n "$carried" ] && [ "$unknown" != runner ]; then
+    facts=$(jq --arg kind "$kind" --arg run "$RUN_URL" --argjson failed_jobs "$failed" \
+      '.kind = $kind | .run = $run | if $failed_jobs != [] then .failed_jobs = $failed_jobs else . end' <<< "$kept")
     pr=$(jq -r '.pr // empty' <<< "$kept")
   fi
   body="$problems${pr:+Pull request: #$pr

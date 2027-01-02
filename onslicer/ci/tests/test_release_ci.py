@@ -1122,6 +1122,19 @@ class Sync(Case):
         self.wait(TARGET_SHA="c")
         self.assertEqual(issue["state"], "closed", self.output)
 
+    def test_a_wait_takes_no_old_facts_when_it_keeps_no_problem(self):
+        self.wait(REASON="7")
+        self.state["jobs"]["7"] = [job("Mirror master", "failure")]
+        self.wait(REASON="7", MIRROR="error")
+        self.assertIn("Mirror master", self.state["issues"][0]["body"])
+
+    def test_the_failed_jobs_of_a_wait_replace_the_kept_ones(self):
+        issue = self.conflict()
+        self.state["jobs"]["7"] = [job("Mirror master", "failure")]
+        self.wait(MIRROR="error")
+        for part in ("Mirror master", "a.cpp", "conflicts with the fork"):
+            self.assertIn(part, issue["body"])
+
     def runner_wait(self, **env):
         self.state["jobs"]["7"] = [job(MAC, "cancelled", 0)]
         self.state["annotations"]["1"] = [NO_RUNNER]
