@@ -8,6 +8,7 @@
 #include <boost/filesystem/fstream.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <iterator>
 #include <string>
 #include <vector>
@@ -98,7 +99,171 @@ std::string outside_of_guards(std::string code)
     return code;
 }
 
+// What runs its argument under the guard, in any file of the fork. A test below looks at the ones that are not guarded() itself.
+const std::vector<std::string> GUARDS = { "guarded(", "guarded_check(", "handled(", "safely(", "now(", "on_result(", "m_while_open.wrap(" };
+
+bool in_word(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; }
+
+// The place of the next one of `words` from `from` on, not as the end of a longer word. `found` is the word.
+size_t next_of(const std::string &text, const std::vector<std::string> &words, size_t from, std::string &found)
+{
+    size_t out = std::string::npos;
+    for (const std::string &word : words) {
+        size_t at = text.find(word, from);
+        while (at != std::string::npos && at > 0 && in_word(text[at - 1]) && in_word(word.front())) at = text.find(word, at + 1);
+        if (at < out) {
+            out   = at;
+            found = word;
+        }
+    }
+    return out;
+}
+
+// What a handler does outside of all guards, without spaces and without the lines that are empty then.
+std::string not_guarded(std::string code)
+{
+    std::string guard;
+    for (size_t at = next_of(code, GUARDS, 0, guard); at != std::string::npos; at = next_of(code, GUARDS, 0, guard)) {
+        const std::string call = in_brackets(code, at + guard.size() - 1);
+        REQUIRE_FALSE(call.empty());
+        code.erase(at, guard.size() - 1 + call.size());
+    }
+    code.erase(std::remove_if(code.begin(), code.end(), [](char c) { return c == ' ' || c == '\n'; }), code.end());
+    for (const std::string empty : { "Slic3r::Onslicer::;", "{;", ";;" })
+        for (size_t at = code.find(empty); at != std::string::npos; at = code.find(empty)) code.erase(at + (empty == "{;" ? 1 : 0), empty.size() - 1);
+    return code;
+}
+
+struct Entry { std::string file, code; }; // a place where the system or wxWidgets calls the fork
+
+// Each of them in one file. New ways to be called back go in here, too.
+std::vector<Entry> entries_of(const std::string &file)
+{
+    const std::string  text = read(file);
+    std::vector<Entry> out;
+    std::string        word;
+    const std::vector<std::string> calls = { "Bind(", "CallAfter(", "Connect(", "std::thread(", "std::async(", "std::atexit(", "std::signal(", "std::set_terminate(", "boost::thread(",
+                                             "dispatch_async(", "dispatch_after(", "SetTimer(", "CreateThread(", "Callback<" };
+    for (size_t at = next_of(text, calls, 0, word); at != std::string::npos; at = next_of(text, calls, at + 1, word))
+        out.push_back({ file, in_brackets(text, text.find('(', at)) });
+    for (const size_t at : places(text, "(wxEvtHandler *")) // a click on a notification
+        out.push_back({ file, in_brackets(text, text.find('{', at)) });
+    for (const size_t at : places(text, "^")) { // a block of Objective-C
+        size_t open = at + 1;
+        if (open < text.size() && text[open] == '(') open += in_brackets(text, open).size();
+        open = text.find_first_not_of(' ', open);
+        if (open != std::string::npos && text[open] == '{') out.push_back({ file, in_brackets(text, open) });
+    }
+    return out;
+}
+
+std::vector<std::string> files_of_the_fork()
+{
+    std::vector<std::string> out;
+    const fs::path           root = ONSLICER_SOURCE_DIR;
+    for (const char *folder : { "src/slic3r/GUI/onslicer", "src/libslic3r/onslicer", "onslicer/handoff", "onslicer/process", "onslicer/shell", "onslicer/theme", "onslicer/update" })
+        for (const fs::directory_entry &entry : fs::directory_iterator(root / folder)) // without shell/stub, a program for the tests
+            if (const std::string end = entry.path().extension().string(); end == ".cpp" || end == ".hpp" || end == ".mm" || end == ".h")
+                out.push_back(std::string(folder) + "/" + entry.path().filename().string());
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
 } // namespace
+
+// A new handler or thread, in any file of the fork, turns this red until all that it does is under the guard. When something has
+// to stand outside, it gets a row, which says why.
+TEST_CASE("No handler, timer or thread of the fork does anything outside of the guard", "[handoff][handlers][scan]")
+{
+    struct Row { const char *file, *code; int found = 0; };
+    std::vector<Row> rows = {
+        // Plain values and calls that cannot fail.
+        { "HandoffActions.cpp", "{constboolchosen=;if(!chosen);}" },
+        { "OnshapePanel.cpp", "{constboolworks=;if(works)m_tick_trouble.works();}" },
+        { "OnshapePanel.cpp", "{event.Veto();}" },
+        { "OnshapePanel.cpp", "{event.Skip();}" },
+        { "OnshapePanel.cpp", "{if(!alive.expired());returntrue;}" },
+        { "OnshapePanel.cpp", "{constbooldone=;if(done)return;m_sending_cookie=false;}" },
+        { "Shell.cpp", "{event.Skip();boolsaved=false;}" },
+        { "TestPicker.mm", "{NSWindow*window=NSApp.modalWindow;constboolpicker=[windowisKindOfClass:NSSavePanel.class];if(picker)[static_cast<NSSavePanel*>(window)cancel:nil];}" },
+        { "UpdateActions.cpp", "{constCheckResultresult=;}" },
+        { "WebCheckDialog.cpp", "{event.Veto();}" },
+        { "WebCheckDialog.cpp", "{if(alive.expired())return;}" },
+        { "WebCookies.cpp", "{returnS_OK;}" },
+        { "WebCookies.mm", "{NSMutableArray<NSHTTPCookie*>*found=[NSMutableArrayarray];dispatch_group_tgroup=dispatch_group_create();for(NSHTTPCookie*cookieinfound){dispatch_group_enter(group);"
+                           "[storedeleteCookie:cookiecompletionHandler:^{dispatch_group_leave(group);}];}dispatch_group_notify(group,dispatch_get_main_queue(),^{});dispatch_release(group);}" },
+        { "WebCookies.mm", "{dispatch_group_leave(group);}" },
+        { "Background.cpp", "{m_done=true;}" },
+        { "PlainLog.cpp", "{plain_log(\"theprogramends\");}" }, // never throws
+        { "helper.cpp", "(SIGHUP,SIG_IGN)" },
+        // Each step of these is under the guard, see the tests here and in tests/onslicer/shell.
+        { "OnshapePanel.cpp", "(wxEVT_WEBVIEW_NAVIGATING,&OnshapePanel::on_navigating,this)" },
+        { "UpdateActions.cpp", "{on_timer();}" },
+        { "EngineHost.cpp", "(work)" },
+        { "EngineHost.hpp", "(conststd::function<void()>&work)" }, // the type of the function that makes the thread
+        // They end in a function of the app that opens windows, see onslicer/process/Guard.hpp. What comes before is under the guard.
+        { "OnshapePanel.cpp", "(m_while_open.wrap_before([this,message]{conststd::stringproblem=why_not_open(message.path);answer(message.id,problem.empty(),problem);returnproblem.empty();},"
+                              "[path=message.path]{wxGetApp().plater()->load_project(from_u8(path));},logged(std::move(dropped)),logged(failed)))" },
+        { "UpdateActions.cpp", "{boolclosing=false,can_close=false;if(closing||(can_close&&wxGetApp().mainframe->Close()))return;}" },
+        // Actions of a test script.
+        { "OnshapePanel.cpp", "(m_while_open.wrap_before([]{returntrue;},[this,id,note]{test_action(id,note);}))" },
+        { "OnshapePanel.cpp", "{s_test_script_ran=false;wxGetApp().recreate_GUI(\"Test\");}" },
+    };
+    size_t entries = 0;
+    for (const std::string &file : files_of_the_fork())
+        for (const Entry &entry : entries_of(file)) {
+            ++entries;
+            std::string code = not_guarded(entry.code);
+            // Of a lambda only the body counts. wrap_before() has two of them.
+            if (const size_t body = code.find('{'); body != std::string::npos && code.find("wrap_before(") == std::string::npos) code = code.substr(body, code.rfind('}') + 1 - body);
+            if (code == "{}" || code == "()") continue;
+            INFO(file << " does this outside of the guard: " << code);
+            const auto row = std::find_if(rows.begin(), rows.end(), [&](const Row &r) { return fs::path(file).filename() == r.file && code == r.code; });
+            CHECK(row != rows.end());
+            if (row != rows.end()) ++row->found;
+        }
+    CHECK(entries >= 40); // the files were found
+    for (const Row &row : rows) {
+        INFO(row.file << ": " << row.code);
+        CHECK(row.found == 1); // 0: nothing needs the row any more
+    }
+}
+
+TEST_CASE("The scan sees a handler that is not guarded", "[handoff][handlers][scan]")
+{
+    CHECK(not_guarded("{ work(); }") == "{work();}");
+    CHECK(not_guarded("{\n    guarded(\"a\", [&] { work(\")\"); });\n    Slic3r::Onslicer::guarded(\"b\", [&] { work(); });\n}") == "{}");
+    CHECK(not_guarded("{ unguarded(\"a\", [&] { work(); }); }") == "{unguarded(\"a\",[&]{work();});}");
+    CHECK(not_guarded("{ guarded(\"a\", [&] { work(); }); more(); }") == "{more();}");
+}
+
+TEST_CASE("What stands for the guard in the Onshape tab is the guard", "[handoff][handlers][scan]")
+{
+    const std::string panel = read("src/slic3r/GUI/onslicer/OnshapePanel.cpp"), check = read("src/slic3r/GUI/onslicer/WebCheckDialog.cpp"), queue = read("onslicer/shell/WhileOpen.cpp");
+    CHECK(not_guarded(body(panel, "void OnshapePanel::now(")) == "{}");
+    CHECK(not_guarded(body(panel, "void OnshapePanel::on_navigating(")) == "{}");
+    CHECK(not_guarded(body(check, "void WebCheckDialog::safely(")) == "{}");
+    CHECK(body(queue, "std::function<void()> WhileOpen::wrap(").find("Slic3r::Onslicer::guarded(\"work for a window\", next, ") != std::string::npos);
+    // When the window closes, nothing that can fail stands before the end of the work that waits.
+    CHECK(body(panel, "void OnshapePanel::window_closes()").find("{\n    m_timer.Stop();\n    m_while_open.close();") == 0);
+}
+
+// Handlers of the app call these, see onslicer/HOOKS.md. The ones of the hand-off and the updater are below.
+TEST_CASE("What the app calls in the tab, the preferences and the cut runs under the guard", "[handoff][handlers][scan]")
+{
+    const std::string gui = "src/slic3r/GUI/onslicer/", shell = read(gui + "Shell.cpp"), cut = read(gui + "RecutGui.cpp"), types = read("onslicer/shell/FileTypes.cpp");
+    CHECK(not_guarded(body(shell, "void add_onshape_tab(Notebook *tabs)")) == "{if(!wxGetApp().is_editor())return;}");
+    CHECK(not_guarded(body(shell, "void window_closes(Notebook *tabs)")) == "{}");
+    CHECK(not_guarded(body(shell, "wxSizer *create_sharing_row(wxWindow *parent)")) == "{auto*rows=newwxBoxSizer(wxVERTICAL);returnrows;}");
+    CHECK(places(shell, "fill_sharing_row(").size() == 2); // itself and the one call
+    CHECK(not_guarded(body(cut, "void explain_cut(ImGuiWrapper &imgui)")) == "{}");
+    for (const char *function : { "void claim_file_type(", "void refresh_file_type(", "void untick_file_type(" }) CHECK(not_guarded(body(types, function)) == "{}");
+    CHECK(not_guarded(body(read(HANDOFF), "wxString send_label(bool all_plates)")).find("{if(prints_here())returnall_plates?_L(\"Printall\"):_L(\"Printplate\");Targettarget=Target::Ask;if(target==Target::Ask)") == 0);
+    CHECK(not_guarded(body(read("onslicer/handoff/NoPrint.cpp"), "bool refuse_print(const char *entry)")) == "{if(prints_here())returnfalse;returntrue;}");
+    // The user hears of it.
+    CHECK(body(shell, "static void fill_sharing_row(").find("tell_later(parent, _L(\"The setting was not saved.\"));") != std::string::npos);
+    CHECK(body(shell, "void add_onshape_tab(Notebook *tabs)").find("tell_later(nullptr, _L(\"The Onshape tab could not be opened. Restart Onslicer to try again.\"));") != std::string::npos);
+}
 
 TEST_CASE("Every handler and every thread runs under the guard", "[handoff][handlers]")
 {
