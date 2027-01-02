@@ -63,7 +63,7 @@ TEST_CASE("The colors of the fork can be read, and none is a green", "[theme]")
     CHECK(read("onslicer/shell/branding/images/BambuStudio.svg").find(to_text(table.main)) != std::string::npos);
     for (const auto &[green, color] : table.colors) {
         INFO(to_text(green) << " -> " << to_text(color));
-        CHECK((is_green(green) || green == 0x283232)); // a dark partner, see "The dark partner of a green has no green in it"
+        CHECK((is_green(green) || green == 0x283232 || green == 0xEEF8F2)); // too weak for the rule, see the table
         if (green == color)
             continue; // "keep"
         CHECK_FALSE(is_green(color));
@@ -100,7 +100,7 @@ TEST_CASE("The colors of the fork can be read, and none is a green", "[theme]")
     CHECK(contrast(dark_ground, at(0x34C400)) > 3.);
     CHECK(contrast(dark_ground, at(0x50E81D)) > 4.1);
     CHECK(contrast(0x1F1F1F, at(0xB6F34F)) > 6.); // dark text on it
-    for (Rgb tint : { 0xEDFAF2, 0xEBF9F0, 0xDBFDE7, 0xDBFCE8, 0xDBFDD5, 0xD8EAD2 })
+    for (Rgb tint : { 0xEDFAF2, 0xEBF9F0, 0xDBFDE7, 0xDBFCE8, 0xDBFDD5, 0xD8EAD2, 0xEEF8F2 })
         CHECK(contrast(text, at(tint)) > 9.);
     for (Rgb tint : { 0x2B4036, 0x1F3529, 0x283232 })
         CHECK(contrast(light_text, at(tint)) > 9.);
