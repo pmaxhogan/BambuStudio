@@ -16,6 +16,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import warnings
 import zipfile
@@ -356,6 +357,12 @@ class Release(Case):
         self.assertEqual(self.release(sha, OLD, 5), 0, self.output)
         self.assertEqual(self.latest(), [f"onslicer-v{OLD}-b5"])
 
+    def test_the_release_warns_about_older_builds(self):
+        self.push()
+        self.assertEqual(self.run_script("release.sh", "--dry-run", self.packages(OLD, 5), SHA=self.git("rev-parse", "HEAD"),
+                                         VERSION=OLD, BUILD="5"), 0, self.output)
+        self.assertIn("Do not open a project saved with this build in an older build of Onslicer", self.output)
+
     def test_the_notes_end_after_4_kb(self):
         for i in range(100, 300):  # more than a pipe holds
             self.git("commit", "-q", "--allow-empty", "-m", f"feat: {i} " + "x" * 990)
@@ -581,6 +588,10 @@ class Workflows(unittest.TestCase):
         condition = "github.event_name == 'workflow_dispatch' && !inputs.app && "
         self.assertIn("run-name: ${{ " + condition + "'Tests only, by hand' || '' }}", text)
         self.assertRegex(text, r"group: onslicer-ci-.*" + re.escape(condition + "'-tests' || ''"))
+
+    def test_runs_by_hand_off_the_main_branch_have_a_group_for_each_commit(self):
+        part = "github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/onslicer' && format('-{0}', github.sha) || ''"
+        self.assertRegex(self.text("onslicer-ci.yml"), r"group: onslicer-ci-.*" + re.escape("${{ " + part + " }}") + "\n")
 
     def test_names_that_the_scripts_look_for(self):
         self.assertRegex(self.text("onslicer-sync-upstream.yml"), r"\n  build:\n    name: Build\n")
@@ -1051,11 +1062,152 @@ class Sync(Case):
         self.report("success", LAND="waits")
         self.assertEqual(self.state["issues"], [])
 
+    def test_a_wait_does_not_hide_a_failed_mirror(self):
+        self.assertEqual(self.report("skipped", STATE="waits", REASON="0", MIRROR="error"), 0, self.output)
+        self.assertIn("mirror-error", self.state["issues"][0]["body"])
+        self.assertNotIn("waits-v", self.state["issues"][0]["body"])
+
+    def test_a_wait_for_a_runner_does_not_hide_a_failed_mirror(self):
+        self.state["jobs"]["7"] = [job(MAC, "cancelled", 0)]
+        self.state["annotations"]["1"] = [NO_RUNNER]
+        self.assertEqual(self.report("cancelled", days=1, MIRROR="error"), 0, self.output)
+        self.assertIn("mirror-error", self.state["issues"][0]["body"])
+
+    def conflict(self):
+        self.report("skipped", STATE="conflict", CONFLICTS='["a.cpp"]')
+        return self.state["issues"][0]
+
+    def wait(self, **env):
+        values = dict(STATE="waits", REASON="0", BRANCH="", SHA="", PR="")
+        self.assertEqual(self.report("skipped", **{**values, **env}), 0, self.output)
+
+    def test_a_wait_keeps_what_is_known_about_the_merge(self):
+        issue = self.conflict()
+        body = issue["body"]
+        self.wait()
+        self.assertEqual((issue["state"], issue["body"], issue["comments"]), ("open", body, 0), self.output)
+
+    def test_a_skipped_release_during_a_wait_keeps_the_conflict(self):
+        issue = self.conflict()
+        self.wait(SKIPPED="v02.09.02.66")
+        for part in ("conflicts with the fork", "a.cpp", "Pull request: #3", "onslicer-sync/v" + NEW, "skipped-v02.09.02.66"):
+            self.assertIn(part, issue["body"])
+        self.wait()
+        self.assertNotIn("skipped-", issue["body"])
+        self.assertIn("conflicts with the fork", issue["body"])
+
+    def test_a_failed_prepare_keeps_what_is_known_about_the_merge(self):
+        issue = self.conflict()
+        self.wait(STATE="", TAG="", CURRENT="", TARGET_SHA="")
+        for part in ("failed before it could merge", "conflicts with the fork", "a.cpp", "Pull request: #3"):
+            self.assertIn(part, issue["body"])
+        self.wait()
+        self.assertEqual(issue["state"], "open", self.output)
+        self.assertNotIn("failed before it could merge", issue["body"])
+        self.assertIn("conflicts with the fork", issue["body"])
+
+    def test_a_mirror_error_that_is_gone_leaves_the_issue_at_the_next_run(self):
+        issue = self.conflict()
+        self.wait(MIRROR="error")
+        self.assertIn("mirror-error", issue["body"])
+        self.assertIn("conflicts with the fork", issue["body"])
+        self.wait()
+        self.assertNotIn("mirror", issue["body"].split("```json")[0])
+        self.assertIn("conflicts with the fork", issue["body"])
+
+    def test_an_issue_with_nothing_true_left_is_closed_during_a_wait(self):
+        self.wait(MIRROR="error")
+        self.wait()
+        self.assertEqual(self.state["issues"][0]["state"], "closed", self.output)
+
+    def test_a_wait_leaves_an_issue_from_before_the_marks(self):
+        issue = self.conflict()
+        issue["body"] = re.sub(r"<!-- /?problem.*?-->\n", "", issue["body"])
+        body = issue["body"]
+        self.wait()
+        self.assertEqual((issue["state"], issue["body"]), ("open", body), self.output)
+
+    def test_a_wait_says_that_a_conflict_of_an_earlier_commit_is_not_checked_again(self):
+        note = "This was found for an earlier commit and is not checked again while the sync waits."
+        issue = self.conflict()
+        for tag in ("v" + NEW, "v" + NEW, "v02.09.04.10"):  # a newer commit, then a newer version too
+            self.wait(TAG=tag, TARGET_SHA="c")
+            self.assertEqual((issue["state"], issue["body"].count(note)), ("open", 1), self.output)
+            for part in ("conflicts with the fork", "a.cpp", '"target_commit": "a"', "Pull request: #3"):
+                self.assertIn(part, issue["body"])
+        self.wait(TAG="v02.09.04.10", CURRENT="v" + NEW, TARGET_SHA="c")
+        self.assertEqual(issue["state"], "closed", "the fork has that version now")
+
+    def test_a_wait_takes_no_old_facts_when_it_keeps_no_problem(self):
+        self.wait(REASON="7")
+        self.state["jobs"]["7"] = [job("Mirror master", "failure")]
+        self.wait(REASON="7", MIRROR="error")
+        self.assertIn("Mirror master", self.state["issues"][0]["body"])
+
+    def test_the_failed_jobs_of_a_wait_replace_the_kept_ones(self):
+        issue = self.conflict()
+        self.state["jobs"]["7"] = [job("Mirror master", "failure")]
+        self.wait(MIRROR="error")
+        for part in ("Mirror master", "a.cpp", "conflicts with the fork"):
+            self.assertIn(part, issue["body"])
+
+    def runner_wait(self, **env):
+        self.state["jobs"]["7"] = [job(MAC, "cancelled", 0)]
+        self.state["annotations"]["1"] = [NO_RUNNER]
+        self.assertEqual(self.report("cancelled", days=1, **env), 0, self.output)
+
+    def test_a_wait_for_a_runner_drops_the_conflict(self):
+        issue = self.conflict()
+        self.runner_wait()
+        self.assertEqual(issue["state"], "closed", self.output)
+
+    def test_a_wait_for_a_runner_keeps_a_red_build_of_the_same_commit_only(self):
+        self.state["jobs"]["7"] = [job(MAC, "failure")]
+        self.assertEqual(self.report("failure"), 0, self.output)
+        issue = self.state["issues"][0]
+        self.runner_wait()
+        self.assertEqual(issue["state"], "open", self.output)
+        self.assertIn("red-v" + NEW, issue["body"])
+        self.runner_wait(SHA="c")
+        self.assertEqual(issue["state"], "closed", self.output)
+
+    def test_a_merge_that_was_built_drops_the_conflict(self):
+        for land in ("waits", "moved"):
+            with self.subTest(land):
+                self.setUp()
+                issue = self.conflict()
+                self.assertEqual(self.report("success", LAND=land), 0, self.output)
+                self.assertEqual(issue["state"], "closed", self.output)
+                self.assertNotIn("in sync", " ".join(self.called("issue", "close")[-1]))
+
+    def test_the_days_of_a_wait_are_those_of_the_oldest_waiting_commit(self):
+        self.env["GIT_COMMITTER_DATE"] = f"@{int(time.time()) - 9 * 86400 - 60} +0000"
+        self.commit({"src/fork.cpp": "staged long ago\n"}, "feat: staged long ago")
+        del self.env["GIT_COMMITTER_DATE"]
+        self.commit({"src/fork.cpp": "staged now\n"}, "feat: staged now")
+        self.push("HEAD:refs/heads/merge-staging")
+        self.git("reset", "-q", "--hard", "HEAD~2")
+        self.prepare({"onslicer/a.json": "{}\n"})
+        self.assertEqual((self.result["state"], self.result["reason"]), ("waits", "9"), self.output)
+
+    def test_an_old_commit_that_a_staged_merge_brings_does_not_count(self):
+        self.git("checkout", "-q", "-b", "side")
+        self.env["GIT_COMMITTER_DATE"] = f"@{int(time.time()) - 30 * 86400} +0000"
+        self.commit({"src/side.cpp": "1\n"}, "feat: old")
+        del self.env["GIT_COMMITTER_DATE"]
+        self.git("checkout", "-q", "onslicer")
+        self.git("merge", "-q", "--no-ff", "-m", "merge side", "side")
+        self.push("HEAD:refs/heads/merge-staging")
+        self.git("reset", "-q", "--hard", "HEAD^")
+        self.prepare({"onslicer/a.json": "{}\n"})
+        self.assertEqual((self.result["state"], self.result["reason"]), ("waits", "0"), self.output)
+
     def test_a_week_of_waiting_is_reported(self):
         self.assertEqual(self.report("skipped", STATE="waits", REASON="6"), 0, self.output)
         self.assertEqual(self.state["issues"], [])
         self.assertEqual(self.report("skipped", STATE="waits", REASON="7"), 0, self.output)
         self.assertIn("waits-v" + NEW, self.state["issues"][0]["body"])
+        self.assertIn("do not merge or delete", self.state["issues"][0]["body"])
 
     def test_a_merge_without_conflict_markers_is_pushed(self):
         self.assertNotEqual(self.prepare({"onslicer/a.json": "<<<<<<<\n"}), "", self.output)
@@ -1218,6 +1370,29 @@ class Retry(Case):
         self.state["branches"]["merge-staging"] = "b"
         self.state["runs"] = [self.run_of(10, "a", branch="merge-staging")]
         self.assertEqual(self.run_script("lost-runner.sh", "retry"), 0, self.output)
+        self.assertEqual(self.reruns(), [])
+
+    def test_no_next_try_is_promised_when_the_branch_has_moved(self):
+        self.state["runs"] = [self.run_of(10, "a", branch="fork-shell")]
+        self.state["branches"]["fork-shell"] = "a"
+        self.assertEqual(self.run_script("lost-runner.sh", "state", "10", "1"), 0, self.output)
+        self.assertIn("if the branch is still at this commit then", self.output)
+        self.state["branches"]["fork-shell"] = "b"
+        self.assertEqual(self.run_script("lost-runner.sh", "state", "10", "1"), 0, self.output)
+        self.assertIn("has moved on, so no further try starts", self.output)
+        self.assertNotIn("starts by itself", self.output)
+
+    def test_an_error_for_the_branch_is_not_a_branch_that_moved(self):
+        self.state["runs"] = [self.run_of(10, "a", branch="fork-shell")]
+        self.state["broken"] = ["/branches/"]
+        self.state["error_body"] = '{"message":"Server Error"}'
+        self.assertEqual(self.run_script("lost-runner.sh", "state", "10", "1"), 0, self.output)
+        self.assertIn("it is not known whether another try starts", self.output)
+        self.assertNotIn("has moved on", self.output)
+        self.assertNotIn("starts by itself", self.output)
+        self.assertEqual(self.run_script("lost-runner.sh", "retry"), 0, self.output)
+        self.assertIn("GitHub did not say where the branch is", self.output)
+        self.assertNotIn("has moved on", self.output)
         self.assertEqual(self.reruns(), [])
 
     def test_a_real_failure_is_left_alone(self):

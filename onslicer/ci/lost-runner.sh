@@ -83,21 +83,34 @@ real_failures() { cmd_failed "$1" "$2" | jq -r --arg skip "$BOOKKEEPING" 'select
 cap_for() { if [[ $1 == onslicer || $1 == merge-staging || $1 == dependabot/* ]]; then echo "$MAX_ATTEMPTS"; else echo "$MAX_ATTEMPTS_OTHER"; fi; }
 
 cmd_state() {
-  local run=$1 attempt=$2 lost facts branch since cap
+  local run=$1 attempt=$2 lost facts branch sha head since cap
   lost=$(lost_jobs "$run" "$attempt") || exit 1
   if [ -z "$lost" ]; then
     echo "No job was dropped for lack of a runner."
     exit 4
   fi
-  facts=$(gh api "repos/$repo/actions/runs/$run" --jq '"\(.created_at) \(.head_branch)"')
-  read -r since branch <<< "$facts"
+  facts=$(gh api "repos/$repo/actions/runs/$run" --jq '"\(.created_at) \(.head_branch) \(.head_sha)"')
+  read -r since branch sha <<< "$facts"
   since=$(TZ=America/Chicago date -d "$since" '+%b %-d, %-I:%M %p CT')
   cap=$(cap_for "$branch")
   {
     if [ "$attempt" -lt "$cap" ]; then
       echo "### Waiting for a macOS runner since $since"
       echo
-      echo "GitHub had no runner for try $attempt of $cap. The next try starts by itself within about an hour."
+      echo -n "GitHub had no runner for try $attempt of $cap."
+      head=$sha
+      # cmd_retry asks the same: off onslicer only the branch's present commit gets another try.
+      # gh prints the text of an error to stdout too: only the exit code tells.
+      [ "$branch" = onslicer ] || head=$(gh api "repos/$repo/branches/$branch" --jq .commit.sha 2> /dev/null) || head=
+      if [ -z "$head" ]; then
+        echo " GitHub did not say where the branch \`$branch\` is, so it is not known whether another try starts."
+      elif [ "$head" != "$sha" ]; then
+        echo " The branch \`$branch\` has moved on, so no further try starts for this commit."
+      elif [ "$branch" = onslicer ]; then
+        echo " The next try starts by itself within about an hour."
+      else
+        echo " The next try starts by itself within about an hour, if the branch is still at this commit then."
+      fi
     else
       echo "### No macOS runner since $since"
       echo
@@ -132,7 +145,7 @@ cmd_quiet() {
 }
 
 cmd_retry() {
-  local workflow runs id attempt branch conclusion sha lost
+  local workflow runs id attempt branch conclusion sha lost head
   for workflow in onslicer-ci.yml onslicer-branch-checks.yml onslicer-sync-upstream.yml; do
     # Only the newest run of each kind. An older one was replaced by it.
     runs=$(gh api "repos/$repo/actions/workflows/$workflow/runs?per_page=100" --jq "$KEY $RUNS"' | group_by(key) |
@@ -141,10 +154,15 @@ cmd_retry() {
     while read -r id attempt branch conclusion sha; do
       [ -n "$id" ] || continue
       # Macs are scarce: none for the old state of a work branch.
-      if [ "$branch" != onslicer ] &&
-        [ "$(gh api "repos/$repo/branches/$branch" --jq .commit.sha 2> /dev/null || true)" != "$sha" ]; then
-        echo "$workflow $id ($branch): the branch has moved on or is gone"
-        continue
+      if [ "$branch" != onslicer ]; then
+        head=$(gh api "repos/$repo/branches/$branch" --jq .commit.sha 2> /dev/null) || head=
+        if [ -z "$head" ]; then
+          echo "$workflow $id ($branch): GitHub did not say where the branch is. Left for the next time"
+          continue
+        elif [ "$head" != "$sha" ]; then
+          echo "$workflow $id ($branch): the branch has moved on"
+          continue
+        fi
       fi
       if [ "$attempt" -ge "$(cap_for "$branch")" ]; then
         echo "$workflow $id ($branch): $conclusion, no tries left after $attempt"

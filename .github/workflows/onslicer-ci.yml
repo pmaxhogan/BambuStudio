@@ -40,7 +40,8 @@ permissions:
 
 concurrency:
   # Tests by hand must not cancel a full build.
-  group: onslicer-ci-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && !inputs.app && '-tests' || '' }}
+  # By hand off onslicer: one group for each commit, so a newer commit leaves an older one's run alone.
+  group: onslicer-ci-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && !inputs.app && '-tests' || '' }}${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/onslicer' && format('-{0}', github.sha) || '' }}
   cancel-in-progress: true
 
 jobs:

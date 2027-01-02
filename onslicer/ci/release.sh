@@ -238,6 +238,8 @@ Bambu Studio $VERSION with the changes of this fork, build $BUILD. Personal buil
 
 $notes
 
+Do not open a project saved with this build in an older build of Onslicer: the older build updates parts that you said no to.
+
 The macOS app is not notarized. After a download with a browser: \`xattr -dr com.apple.quarantine <app>\`.
 
 The Windows app needs Microsoft's Visual C++ runtime. If it does not start and names VCRUNTIME140.dll or MSVCP140.dll, install https://aka.ms/vc14/vc_redist.x64.exe.

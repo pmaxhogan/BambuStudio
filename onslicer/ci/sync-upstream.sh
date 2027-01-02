@@ -117,10 +117,11 @@ cmd_mirror() {
   fi
 }
 
-# The branch on which somebody tests commits for onslicer, or nothing. A sync that lands before
-# them would make their push fail, and all their tests would start again. updates.py waits for the same.
+# The branch on which somebody tests commits for onslicer and the time of the oldest of them, or
+# nothing. A sync that lands before them would make their push fail, and all their tests would start
+# again. updates.py waits for the same.
 staged_commits() {
-  local name list ahead
+  local name list ahead first oldest="" branch=""
   [ "$TARGET" = "$DEFAULT_TARGET" ] || return 0
   list=$(git ls-remote origin refs/heads/merge-staging refs/heads/merge-staging-wip) || return 1
   git fetch --quiet --no-tags origin "+refs/heads/$TARGET:refs/remotes/origin/$TARGET" || return 1
@@ -128,11 +129,15 @@ staged_commits() {
     [ -n "$name" ] || continue
     git fetch --quiet --no-tags origin "$name" || return 1
     ahead=$(git rev-list --count "refs/remotes/origin/$TARGET..FETCH_HEAD") || return 1
-    if [ "$ahead" != 0 ]; then
-      echo "${name#refs/heads/}"
-      return 0
+    [ "$ahead" != 0 ] || continue
+    # The branch's own line only: a merge brings commits that can be much older.
+    first=$(git log --first-parent --format=%ct "refs/remotes/origin/$TARGET..FETCH_HEAD" | sort -n | sed -n 1p) || return 1
+    if [ -z "$oldest" ] || [ "$first" -lt "$oldest" ]; then
+      oldest=$first
+      branch=${name#refs/heads/}
     fi
   done <<< "$list"
+  [ -z "$branch" ] || echo "$branch $oldest"
 }
 
 # --- prepare: find the tag, build the merge commit, open or reuse the PR --------------
@@ -189,8 +194,9 @@ cmd_prepare() {
   local staged
   staged=$(staged_commits)
   if [ -n "$staged" ]; then
-    echo "::notice::$tag waits: $staged has commits that are not on $TARGET yet."
-    output reason "$((($(date +%s) - $(git log -1 --format=%ct "$tag_sha")) / 86400))"
+    echo "::notice::$tag waits: ${staged% *} has commits that are not on $TARGET yet."
+    # Days, counted from the oldest waiting commit: a newer tag does not start the count again.
+    output reason "$((($(date +%s) - ${staged#* }) / 86400))"
     finish_prepare waits
   fi
 
@@ -320,7 +326,7 @@ cmd_land() {
   local staged
   staged=$(staged_commits)
   if [ -n "$staged" ]; then
-    echo "::notice::Not landed: $staged has commits that are not on $TARGET yet."
+    echo "::notice::Not landed: ${staged% *} has commits that are not on $TARGET yet."
     output result waits
     exit 0
   fi
@@ -386,10 +392,18 @@ token_note="Upstream changed files in \`.github/workflows\`. The built-in token 
 new_note="Upstream added a new workflow file. The run's summary names it. A push starts it here if its \`on:\` says so, and it could publish something in the name of this repository. GitHub cannot disable a file that it has not seen yet. So look at it first. Right after the push: \`gh workflow disable <file name>\`, and cancel what it started. The daily sync also disables it."
 
 cmd_report() {
-  local problems="" kind="" body issue old_kind failed facts days
+  local problems="" kind="" body issue old old_kind failed facts days
+  # The merge is not done yet. With nothing to report, that is not the same as "in sync".
+  local pending=false
+  # This run cannot say how the merge ends: "waits" (for a staging branch), "runner", or
+  # "prepare" (that job failed).
+  local unknown="" kept="" section k carried=""
+  local kept_tag kept_commit earlier
+  local note="This was found for an earlier commit and is not checked again while the sync waits."
   # Every day, because a person may have pushed the last merge.
   disable_inherited || echo "::warning::The inherited workflows could not be checked."
-  add() { kind="$kind $1"; problems="$problems### $2"$'\n\n'"$3"$'\n\n'; }
+  # The marks around a problem let a later run take it over while it cannot check the merge.
+  add() { kind="$kind $1"; problems="$problems<!-- problem: $1 -->"$'\n'"### $2"$'\n\n'"$3"$'\n'"<!-- /problem -->"$'\n\n'; }
 
   case "$MIRROR" in
     ok) ;;
@@ -413,13 +427,11 @@ git fetch upstream && git push origin upstream/master:refs/heads/master
   case "$STATE" in
     up-to-date) ;;
     waits)
-      # REASON: how many days old the version is.
-      if [ "$REASON" -lt 7 ]; then
-        echo "Leaving the tracking issue as it is."
-        output needs_person false
-        exit 0
-      fi
-      add "waits-$TAG" "$TAG waits for merge-staging" "\`merge-staging\` or \`merge-staging-wip\` has commits that are not on \`$TARGET\` yet, and the version is more than a week old. Merge them, or delete the branch. The next sync goes on by itself." ;;
+      # REASON: how many days old the oldest waiting commit is.
+      pending=true unknown=waits
+      if [ "$REASON" -ge 7 ]; then
+        add "waits-$TAG" "$TAG waits for merge-staging" "\`merge-staging\` or \`merge-staging-wip\` has commits that are not on \`$TARGET\`, and the oldest of them is more than a week old. They may still be in testing: do not merge or delete the branch to get the sync going; tell the owner. The sync goes on by itself when neither branch has commits that \`$TARGET\` lacks."
+      fi ;;
     conflict) add "conflict-$TAG" "$TAG conflicts with the fork's changes" "$(local_merge_steps)" ;;
     known-red) add "red-$TAG" "$TAG does not build with the fork's changes" "The same commit failed before, so it was not built again. Fix it on \`$TARGET\` or on \`$BRANCH\`; to retry unchanged, run the sync workflow with \`force\`." ;;
     blocked)
@@ -453,7 +465,7 @@ $(local_merge_steps)" ;;
               if [ "$TARGET" = "$DEFAULT_TARGET" ] && [ "$RELEASE" != success ]; then
                 add "release-$TAG" "$TAG landed but was not released" "Run \`gh workflow run onslicer-ci.yml --ref $TARGET\` to build and publish it again."
               fi ;;
-            moved | waits) ;;
+            moved | waits) pending=true ;;
             workflows) add "land-$TAG" "$TAG is tested but has to be landed by hand" "$token_note
 
 \`\`\`
@@ -473,32 +485,78 @@ git fetch origin && git push origin $SHA:refs/heads/$TARGET
           days=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json createdAt \
             --jq '(now - (.createdAt | fromdateiso8601)) / 86400 | floor')
           if [ "$dropped" = 4 ] || { [ "$dropped" = 0 ] && [ "$days" -lt 2 ]; }; then
-            echo "Leaving the tracking issue as it is."
-            output needs_person false
-            exit 0
-          fi
-          add "no-runner-$TAG" "$TAG waits for a macOS runner" "GitHub had no macOS arm64 runner that could build it. Its pull request is $days days old. Nothing is broken, and nothing is lost by waiting: it is tried again about every hour, and it lands and is released by itself when GitHub has a runner.
+            pending=true unknown=runner
+          else
+            add "no-runner-$TAG" "$TAG waits for a macOS runner" "GitHub had no macOS arm64 runner that could build it. Its pull request is $days days old. Nothing is broken, and nothing is lost by waiting: it is tried again about every hour, and it lands and is released by itself when GitHub has a runner.
 
 To try at once:
 
 \`\`\`
 gh workflow run onslicer-retry-lost-runner.yml --repo $GITHUB_REPOSITORY
-\`\`\`" ;;
+\`\`\`"
+          fi ;;
         *)
           set_status "$SHA" failure "Build or tests failed"
           add "red-$TAG" "$TAG does not build with the fork's changes" "Merged, but the build or the tests failed. Fix it on \`$TARGET\` or on \`$BRANCH\`; the next sync picks it up." ;;
       esac ;;
-    *) add prepare-error "The sync failed before it could merge" "See the \`prepare\` job of the run." ;;
+    *)
+      unknown=prepare
+      add prepare-error "The sync failed before it could merge" "See the \`prepare\` job of the run." ;;
   esac
 
   issue=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --label "$LABEL" --limit 100 \
     --json number,title --jq "[.[] | select(.title == \"$ISSUE_TITLE\")][0].number // empty")
+  old=""
+  if [ -n "$issue" ]; then
+    old=$(gh issue view "$issue" --repo "$GITHUB_REPOSITORY" --json body --jq .body | tr -d '\r')
+  fi
+  old_kind=$(sed -n 's/^<!-- kind: \(.*\) -->.*/\1/p' <<< "$old")
+
+  # What the last run that could check the merge said about it stays while this run cannot.
+  # When the fork or upstream has moved since then, the problem says that nobody has looked
+  # again. A version that the fork has by now is no problem any more. Every other problem is
+  # asked anew above.
+  if [ -n "$unknown" ] && [ -n "$old" ]; then
+    kept=$(sed -n '/^```json$/,/^```$/p' <<< "$old" | sed '/^```/d')
+    kept_tag=$(jq -r '.tag // empty' <<< "$kept" || true)
+    kept_commit=$(jq -r '.target_commit // empty' <<< "$kept" || true)
+    # A failed prepare job may not know the tag or the commit.
+    earlier=false
+    if [ -n "${TAG:-}" ] && [ "$kept_tag" != "$TAG" ]; then earlier=true; fi
+    if [ -n "${TARGET_SHA:-}" ] && [ "$kept_commit" != "$TARGET_SHA" ]; then earlier=true; fi
+    if [[ -n $kept_tag && $kept_tag > ${CURRENT:-} ]]; then
+      for k in $old_kind; do
+        case $k in
+          # A build that waits for a runner is of a merge that was made, checked and pushed.
+          conflict-v* | version-v* | markers-v* | token-v* | new-workflow-v* | push-v*)
+            [ "$unknown" != runner ] || continue ;;
+          # What was said about a built commit says nothing about another one.
+          red-v* | land*-v*)
+            [ "$unknown" != runner ] || [ "$(jq -r .merge_commit <<< "$kept")" = "$SHA" ] || continue ;;
+          no-runner-v*) { [ "$unknown" = runner ] && [ "$earlier" = false ]; } || continue ;;
+          *) continue ;;
+        esac
+        section=$(awk -v mark="<!-- problem: $k -->" '$0 == mark { on = 1 } on { print } on && $0 == "<!-- /problem -->" { exit }' <<< "$old")
+        [ -n "$section" ] || continue
+        if [ "$unknown" != runner ] && [ "$earlier" = true ] && [[ $section != *"$note"* ]]; then
+          section=$(awk -v note="$note" '{ print } !put && /^### / { print ""; print note; put = 1 }' <<< "$section")
+        fi
+        kind="$kind $k"
+        problems="$problems$section"$'\n\n'
+        carried=1
+      done
+    fi
+  fi
 
   if [ -z "$problems" ]; then
     output needs_person false
-    if [ -n "$issue" ]; then
-      gh issue close "$issue" --repo "$GITHUB_REPOSITORY" --reason completed \
-        --comment "Resolved: \`$TARGET\` and the \`master\` mirror are in sync. $RUN_URL"
+    # An issue from before the marks: what in it is still true cannot be told while the merge waits.
+    if [ -n "$unknown" ] && [ -n "$issue" ] && [[ $old != *"<!-- problem: "* ]]; then
+      echo "Leaving the tracking issue as it is."
+    elif [ -n "$issue" ]; then
+      local done="Resolved: \`$TARGET\` and the \`master\` mirror are in sync."
+      [ "$pending" = false ] || done="Nothing needs a person right now. The merge of \`$TAG\` has not landed yet; a later run goes on with it."
+      gh issue close "$issue" --repo "$GITHUB_REPOSITORY" --reason completed --comment "$done $RUN_URL"
     fi
     return
   fi
@@ -515,7 +573,15 @@ gh workflow run onslicer-retry-lost-runner.yml --repo $GITHUB_REPOSITORY
     --arg tag "${TAG:-}" --arg base_tag "${CURRENT:-}" --arg fix_branch "${BRANCH:-}" --arg merge_commit "${SHA:-}" \
     --arg pr "${PR:-}" --arg run "$RUN_URL" --argjson conflicting_files "${CONFLICTS:-[]}" --argjson failed_jobs "$failed" \
     '$ARGS.named')
-  body="$problems${PR:+Pull request: #$PR
+  # A run that cannot check the merge has no branch, pull request or files: those of a kept
+  # problem stay. A run that waits for a runner has its own.
+  local pr=${PR:-}
+  if [ -n "$carried" ] && [ "$unknown" != runner ]; then
+    facts=$(jq --arg kind "$kind" --arg run "$RUN_URL" --argjson failed_jobs "$failed" \
+      '.kind = $kind | .run = $run | if $failed_jobs != [] then .failed_jobs = $failed_jobs else . end' <<< "$kept")
+    pr=$(jq -r '.pr // empty' <<< "$kept")
+  fi
+  body="$problems${pr:+Pull request: #$pr
 }Last run: $RUN_URL
 
 Playbook for a fix, for a person or a Claude session: \`onslicer/ci/FIX-SYNC.md\`
@@ -532,8 +598,6 @@ This issue is kept up to date by the sync workflow and closes itself when the sy
     issue=$(gh issue create --repo "$GITHUB_REPOSITORY" --title "$ISSUE_TITLE" --label "$LABEL" \
       --assignee "$GITHUB_REPOSITORY_OWNER" --body "$body" | grep -oE '[0-9]+$')
   else
-    old_kind=$(gh issue view "$issue" --repo "$GITHUB_REPOSITORY" --json body --jq .body |
-      sed -n 's/^<!-- kind: \(.*\) -->.*/\1/p')
     gh issue edit "$issue" --repo "$GITHUB_REPOSITORY" --body "$body"
     # Comment (and so notify) only when the problem changed, not once a day.
     if [ "$old_kind" != "$kind" ]; then

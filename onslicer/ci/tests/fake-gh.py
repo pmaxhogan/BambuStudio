@@ -54,6 +54,8 @@ def answer(value, query):
 
 for broken in state.get("broken", []):
     if broken in " ".join(args):
+        if "error_body" in state:  # gh prints the text of an API error to stdout
+            print(state["error_body"])
         fail("gh: Server Error (HTTP 502)")
 
 for name, left in state.get("break_after", {}).items():
