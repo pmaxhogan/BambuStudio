@@ -263,6 +263,21 @@ TEST_CASE("Nothing in the way of reading from the printer is hooked", "[handoff]
     }
 }
 
+TEST_CASE("The log files are plain text", "[log][hooks]")
+{
+    const std::string app = "GUI/GUI_App.cpp", head = "static LogEncOptions s_get_log_enc_opts()";
+    check_lock(app, head, "enc_options.enc_type = LogEncOptions::LOG_ENC_NONE;", "if (enc_options.enc_type == ");
+    // Nothing gives it another value, in neither kind of build.
+    const std::string code  = without_dead_code(without_comments(bodies(read(app), head).front()));
+    const auto        count = [&code](const std::string &what) {
+        size_t n = 0;
+        for (size_t at = code.find(what); at != std::string::npos; at = code.find(what, at + 1)) ++n;
+        return n;
+    };
+    CHECK(count("enc_type = ") == 2);
+    CHECK(count("enc_type = LogEncOptions::LOG_ENC_NONE;") == 2);
+}
+
 // As the README says. If the fork is to stop it one day, this is the test to change.
 TEST_CASE("The Helio upload is as upstream has it", "[handoff][hooks]")
 {
