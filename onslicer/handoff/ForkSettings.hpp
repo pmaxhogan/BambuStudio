@@ -9,6 +9,7 @@
 
 #include <boost/filesystem/path.hpp>
 
+#include <functional>
 #include <string>
 
 namespace Slic3r { namespace Onslicer {
@@ -35,6 +36,10 @@ public:
 private:
     boost::filesystem::path m_file;
 };
+
+// A file that cannot be read is read a second time: it can be the very moment in which another copy of the app puts a new
+// one in its place. This is what runs in between, a short wait. For tests, which put something else there.
+std::function<void()> &before_second_read();
 
 }} // namespace Slic3r::Onslicer
 

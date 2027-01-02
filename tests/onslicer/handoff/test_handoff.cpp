@@ -473,6 +473,37 @@ TEST_CASE("A settings file that cannot be opened is not taken for a damaged one"
     CHECK(std::distance(fs::directory_iterator(settings.file().parent_path()), fs::directory_iterator()) == 1);
 }
 
+TEST_CASE("A settings file that cannot be opened for a moment is read again", "[handoff][settings]")
+{
+    TempFolder         temp;
+    const ForkSettings settings(temp.path);
+    REQUIRE(settings.set("handoff", "target", "studio"));
+#ifdef _WIN32
+    HANDLE held = CreateFileW(settings.file().c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr); // shared with nobody
+    REQUIRE(held != INVALID_HANDLE_VALUE);
+    const auto release = [&] { if (held != INVALID_HANDLE_VALUE) CloseHandle(held); held = INVALID_HANDLE_VALUE; };
+#else
+    fs::permissions(settings.file(), fs::no_perms);
+    const auto release = [&] { fs::permissions(settings.file(), fs::owner_read | fs::owner_write); };
+    if (fs::ifstream(settings.file()).is_open()) {
+        WARN("not checked: this user can open every file");
+        return;
+    }
+#endif
+    struct Restore
+    {
+        std::function<void()> wait = before_second_read();
+        ~Restore() { before_second_read() = wait; }
+    } restore;
+    int waited = 0;
+    before_second_read() = [&] { ++waited; release(); };
+    LogText log;
+    CHECK(settings.get("handoff", "target", "ask") == "studio");
+    CHECK(waited == 1);
+    CHECK_FALSE(log.has("settings.json cannot be opened or read"));
+    release();
+}
+
 TEST_CASE("Settings are on the disk before they take the place of the old ones", "[handoff][settings]")
 {
     TempFolder         temp;
