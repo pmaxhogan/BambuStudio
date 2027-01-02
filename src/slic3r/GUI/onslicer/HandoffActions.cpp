@@ -98,12 +98,19 @@ wxString not_installed(Target target)
                _L("The official Bambu Studio is not installed on this computer. Install it from the Bambu Lab website, or choose Bambu Connect under Preferences > Send sliced plates to.");
 }
 
+// Upstream's window has the text of the checkbox right at the first button.
+struct Question : MsgNoteDialog
+{
+    using MsgNoteDialog::MsgNoteDialog;
+    void add_space_after_checkbox() { m_dsa_sizer->AddSpacer(FromDIP(BTN_SPACING)); }
+};
+
 // Ask when the user closed the question, or when the choice to print from this app was not saved.
 Target ask_target(wxWindow *parent)
 {
     const bool studio = installed(Target::Studio).has_value(), connect = installed(Target::Connect).has_value();
     const bool other = studio || connect; // is there another app to hand the file to?
-    MsgNoteDialog dialog(parent, _L("Send to ..."), other ? wxICON_QUESTION : wxICON_WARNING);
+    Question dialog(parent, _L("Send to ..."), other ? wxICON_QUESTION : wxICON_WARNING);
     dialog.AddMessage(other ? _L("Which app should open the sliced file? You choose the AMS slots and start the print there.") :
                               _L("Neither the official Bambu Studio nor Bambu Connect is installed on this computer. Install one of them from the Bambu Lab website, or choose \"Print from this app\"."));
     if (studio != connect)
@@ -117,7 +124,10 @@ Target ask_target(wxWindow *parent)
     if (connect) dialog.AddButton(wxID_NO, name_of(Target::Connect), !studio);
     dialog.AddButton(wxID_APPLY, name_of(Target::Here));
     dialog.AddButton(wxID_CANCEL, _L("Cancel"));
-    if (other) dialog.show_dsa_button(_L("Always use this app"));
+    if (other) {
+        dialog.show_dsa_button(_L("Always use this app"));
+        dialog.add_space_after_checkbox();
+    }
     dialog.Finalize();
     const int    answer = window_loop([&] { return dialog.ShowModal(); });
     // The locks look at what is saved, so there is no "only this time".

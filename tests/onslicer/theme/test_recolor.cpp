@@ -63,7 +63,7 @@ TEST_CASE("The colors of the fork can be read, and none is a green", "[theme]")
     CHECK(read("onslicer/shell/branding/images/BambuStudio.svg").find(to_text(table.main)) != std::string::npos);
     for (const auto &[green, color] : table.colors) {
         INFO(to_text(green) << " -> " << to_text(color));
-        CHECK(is_green(green));
+        CHECK((is_green(green) || green == 0x283232)); // a dark partner, see "The dark partner of a green has no green in it"
         if (green == color)
             continue; // "keep"
         CHECK_FALSE(is_green(color));
@@ -102,7 +102,7 @@ TEST_CASE("The colors of the fork can be read, and none is a green", "[theme]")
     CHECK(contrast(0x1F1F1F, at(0xB6F34F)) > 6.); // dark text on it
     for (Rgb tint : { 0xEDFAF2, 0xEBF9F0, 0xDBFDE7, 0xDBFCE8, 0xDBFDD5, 0xD8EAD2 })
         CHECK(contrast(text, at(tint)) > 9.);
-    for (Rgb tint : { 0x2B4036, 0x1F3529 })
+    for (Rgb tint : { 0x2B4036, 0x1F3529, 0x283232 })
         CHECK(contrast(light_text, at(tint)) > 9.);
 }
 
@@ -535,6 +535,35 @@ TEST_CASE("The dark theme still has an answer of its own for each tint", "[theme
     CHECK(ground != main);
     for (int shift : { 0, 8, 16 })
         CHECK(std::abs(int(main >> shift & 0xFF) - int(ground >> shift & 0xFF)) <= 2);
+}
+
+TEST_CASE("The dark partner of a green has no green in it", "[theme]")
+{
+    // StateColor.cpp writes the light color as "#RRGGBB" or by a name from StateColor.hpp. Weak greens count here too.
+    const Table       table = theme();
+    const std::string names = read("src/slic3r/GUI/Widgets/StateColor.hpp"), text = read("src/slic3r/GUI/Widgets/StateColor.cpp");
+    const std::regex  line(R"~(\n    \{(?:ThemeColor::(\w+)|"#([0-9A-F]{6})"), *"#([0-9A-F]{6})"\})~");
+    const auto        number = [](const std::string &hex) { return Rgb(std::stoul(hex, nullptr, 16)); };
+    int               partners = 0;
+    for (std::sregex_iterator it(text.begin(), text.end(), line), none; it != none; ++it) {
+        std::string light = (*it)[2];
+        if (std::smatch found; (*it)[1].matched) {
+            if (!std::regex_search(names, found, std::regex("wxColour " + (*it)[1].str() + R"(\{ONSLICER_([0-9A-F]{6})\})")))
+                continue; // not a color of the theme
+            light = found[1];
+        }
+        const auto theme_color = table.colors.find(number(light));
+        if (theme_color == table.colors.end() || theme_color->second == theme_color->first)
+            continue;
+        ++partners;
+        const Rgb  before = number((*it)[3]);
+        const auto known  = table.colors.find(before);
+        const Rgb  dark   = known == table.colors.end() ? before : known->second;
+        INFO("#" << light << " -> " << to_text(before) << " -> " << to_text(dark));
+        const int red = dark >> 16 & 0xFF, green = dark >> 8 & 0xFF, blue = dark & 0xFF;
+        CHECK_FALSE((green > red && green >= blue));
+    }
+    CHECK(partners >= 8);
 }
 
 TEST_CASE("Numbers that are no colors do not count", "[theme]")
