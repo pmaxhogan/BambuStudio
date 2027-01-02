@@ -136,16 +136,34 @@ std::string not_guarded(std::string code)
 
 struct Entry { std::string file, code; }; // a place where the system or wxWidgets calls the fork
 
-// Each of them in one file. New ways to be called back go in here, too.
+// Each of them in one file, as far as it is written in one of these ways. Another way to be called back has to go in here, too.
 std::vector<Entry> entries_of(const std::string &file)
 {
     const std::string  text = read(file);
     std::vector<Entry> out;
     std::string        word;
-    const std::vector<std::string> calls = { "Bind(", "CallAfter(", "Connect(", "std::thread(", "std::async(", "std::atexit(", "std::signal(", "std::set_terminate(", "boost::thread(",
+    const std::vector<std::string> calls = { "Bind(", "CallAfter(", "Connect(", "std::async(", "std::atexit(", "std::signal(", "std::set_terminate(",
                                              "dispatch_async(", "dispatch_after(", "SetTimer(", "CreateThread(", "Callback<" };
     for (size_t at = next_of(text, calls, 0, word); at != std::string::npos; at = next_of(text, calls, at + 1, word))
         out.push_back({ file, in_brackets(text, text.find('(', at)) });
+    // std::thread([] {}), std::thread{ [] {} } and std::thread name([] {}). One in a list of types is found as ">".
+    for (const std::string &type : { "std::thread", "std::jthread", "boost::thread" })
+        for (size_t at = text.find(type); at != std::string::npos; at = text.find(type, at + 1)) {
+            size_t open = at + type.size();
+            if (in_word(text[open])) continue;
+            open = text.find_first_not_of(' ', open);
+            while (open != std::string::npos && in_word(text[open])) ++open;
+            if (open == std::string::npos || text.find_first_of("({>", open) != open) continue;
+            const std::string call = text[open] == '>' ? ">" : in_brackets(text, open);
+            out.push_back({ file, call.front() == '{' ? "(" + call.substr(1, call.size() - 2) + ")" : call });
+        }
+    // The functions of a wxTimer and a wxThread, and what a window of the fork overrides.
+    std::vector<std::string> functions = { "Notify(", "Entry(" };
+    if (file.find("/GUI/") != std::string::npos) functions.push_back("override");
+    for (size_t at = next_of(text, functions, 0, word); at != std::string::npos; at = next_of(text, functions, at + 1, word)) {
+        const size_t open = text.find_first_of(";{", at);
+        if (open != std::string::npos && text[open] == '{') out.push_back({ file, in_brackets(text, open) });
+    }
     for (const size_t at : places(text, "(wxEvtHandler *")) // a click on a notification
         out.push_back({ file, in_brackets(text, text.find('{', at)) });
     for (const size_t at : places(text, "^")) { // a block of Objective-C
@@ -157,22 +175,28 @@ std::vector<Entry> entries_of(const std::string &file)
     return out;
 }
 
+// The C++ files of the app, the updater and the command line tool. Without onslicer/app, which has none, and onslicer/shell/stub,
+// a program for the tests.
 std::vector<std::string> files_of_the_fork()
 {
     std::vector<std::string> out;
     const fs::path           root = ONSLICER_SOURCE_DIR;
-    for (const char *folder : { "src/slic3r/GUI/onslicer", "src/libslic3r/onslicer", "onslicer/handoff", "onslicer/process", "onslicer/shell", "onslicer/theme", "onslicer/update" })
-        for (const fs::directory_entry &entry : fs::directory_iterator(root / folder)) // without shell/stub, a program for the tests
-            if (const std::string end = entry.path().extension().string(); end == ".cpp" || end == ".hpp" || end == ".mm" || end == ".h")
-                out.push_back(std::string(folder) + "/" + entry.path().filename().string());
+    for (const char *folder : { "src/slic3r/GUI/onslicer", "src/libslic3r/onslicer", "src/onslicer", "onslicer" })
+        for (fs::recursive_directory_iterator entry(root / folder), end; entry != end; ++entry) {
+            const std::string name = fs::relative(entry->path(), root).generic_string(), kind = entry->path().extension().string();
+            if (name == "onslicer/app" || name == "onslicer/shell/stub")
+                entry.disable_recursion_pending();
+            else if (kind == ".cpp" || kind == ".hpp" || kind == ".mm" || kind == ".h")
+                out.push_back(name);
+        }
     std::sort(out.begin(), out.end());
     return out;
 }
 
 } // namespace
 
-// A new handler or thread, in any file of the fork, turns this red until all that it does is under the guard. When something has
-// to stand outside, it gets a row, which says why.
+// A new handler or thread in one of these files turns this red until all that it does is under the guard, when it is written in a
+// way that entries_of() knows. When something has to stand outside, it gets a row, which says why.
 TEST_CASE("No handler, timer or thread of the fork does anything outside of the guard", "[handoff][handlers][scan]")
 {
     struct Row { const char *file, *code; int found = 0; };
@@ -196,6 +220,8 @@ TEST_CASE("No handler, timer or thread of the fork does anything outside of the 
         { "Background.cpp", "{m_done=true;}" },
         { "PlainLog.cpp", "{plain_log(\"theprogramends\");}" }, // never throws
         { "helper.cpp", "(SIGHUP,SIG_IGN)" },
+        { "main.cpp", "{while(::getppid()==pid)std::this_thread::sleep_for(std::chrono::milliseconds(200));std::_Exit(1);}" }, // onslicer-cli
+        { "UpdateActions.cpp", "{Refresh();}" },
         // Each step of these is under the guard, see the tests here and in tests/onslicer/shell.
         { "OnshapePanel.cpp", "(wxEVT_WEBVIEW_NAVIGATING,&OnshapePanel::on_navigating,this)" },
         { "UpdateActions.cpp", "{on_timer();}" },
@@ -223,6 +249,11 @@ TEST_CASE("No handler, timer or thread of the fork does anything outside of the 
             if (row != rows.end()) ++row->found;
         }
     CHECK(entries >= 40); // the files were found
+    for (const char *one : { "src/onslicer/main.cpp", "src/slic3r/GUI/onslicer/WebCookies.mm", "onslicer/shell/EngineHost.cpp", "onslicer/update/helper.cpp" }) {
+        const std::vector<std::string> files = files_of_the_fork();
+        INFO(one);
+        CHECK(std::count(files.begin(), files.end(), one) == 1);
+    }
     for (const Row &row : rows) {
         INFO(row.file << ": " << row.code);
         CHECK(row.found == 1); // 0: nothing needs the row any more
