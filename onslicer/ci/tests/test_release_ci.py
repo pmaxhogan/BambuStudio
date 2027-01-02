@@ -1122,6 +1122,26 @@ class Sync(Case):
         self.wait(TARGET_SHA="c")
         self.assertEqual(issue["state"], "closed", self.output)
 
+    def runner_wait(self, **env):
+        self.state["jobs"]["7"] = [job(MAC, "cancelled", 0)]
+        self.state["annotations"]["1"] = [NO_RUNNER]
+        self.assertEqual(self.report("cancelled", days=1, **env), 0, self.output)
+
+    def test_a_wait_for_a_runner_drops_the_conflict(self):
+        issue = self.conflict()
+        self.runner_wait()
+        self.assertEqual(issue["state"], "closed", self.output)
+
+    def test_a_wait_for_a_runner_keeps_a_red_build_of_the_same_commit_only(self):
+        self.state["jobs"]["7"] = [job(MAC, "failure")]
+        self.assertEqual(self.report("failure"), 0, self.output)
+        issue = self.state["issues"][0]
+        self.runner_wait()
+        self.assertEqual(issue["state"], "open", self.output)
+        self.assertIn("red-v" + NEW, issue["body"])
+        self.runner_wait(SHA="c")
+        self.assertEqual(issue["state"], "closed", self.output)
+
     def test_a_merge_that_was_built_drops_the_conflict(self):
         for land in ("waits", "moved"):
             with self.subTest(land):

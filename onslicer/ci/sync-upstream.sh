@@ -515,8 +515,12 @@ gh workflow run onslicer-retry-lost-runner.yml --repo $GITHUB_REPOSITORY
         <<< "${kept:-null}" > /dev/null; then
       for k in $old_kind; do
         case $k in
-          conflict-"$TAG" | red-"$TAG" | version-"$TAG" | markers-"$TAG" | token-"$TAG" | new-workflow-"$TAG" | \
-            push-"$TAG" | land*-"$TAG") ;;
+          # A build that waits for a runner is of a merge that was made, checked and pushed.
+          conflict-"$TAG" | version-"$TAG" | markers-"$TAG" | token-"$TAG" | new-workflow-"$TAG" | push-"$TAG")
+            [ "$unknown" != runner ] || continue ;;
+          # What was said about a built commit says nothing about another one.
+          red-"$TAG" | land*-"$TAG")
+            [ "$unknown" != runner ] || [ "$(jq -r .merge_commit <<< "$kept")" = "$SHA" ] || continue ;;
           no-runner-"$TAG") [ "$unknown" = runner ] || continue ;;
           *) continue ;;
         esac
