@@ -15,7 +15,8 @@ namespace Slic3r { namespace GUI { namespace Onslicer {
 
 // Onshape sometimes wants to know that a person is there. This window shows Onshape's own page, the user answers
 // it, and the window closes by itself once the page has set the cookie that says so. Nothing is answered for the
-// user. done gets the cookie and the user agent of the window, or an empty cookie when the user closed the window.
+// user. done gets the cookie and the user agent of the window, which is empty when it is not known, or an empty cookie
+// when the user closed the window.
 class WebCheckDialog : public wxDialog
 {
 public:
@@ -40,6 +41,7 @@ private:
     wxTimer               m_timer;
     bool                  m_begun   = false;
     bool                  m_loading = false; // the old cookie is gone, so one that is found now is new
+    bool                  m_named   = false; // the web view took the user agent with the name of this app
     bool                  m_asking  = false; // the web view is asked for its name, and other work runs meanwhile
     int                   m_waited  = 0;
     int                   m_strayed = 0;
