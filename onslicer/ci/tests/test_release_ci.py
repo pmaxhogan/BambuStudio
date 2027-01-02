@@ -16,6 +16,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import warnings
 import zipfile
@@ -1051,11 +1052,55 @@ class Sync(Case):
         self.report("success", LAND="waits")
         self.assertEqual(self.state["issues"], [])
 
+    def test_a_wait_does_not_hide_a_failed_mirror(self):
+        self.assertEqual(self.report("skipped", STATE="waits", REASON="0", MIRROR="error"), 0, self.output)
+        self.assertIn("mirror-error", self.state["issues"][0]["body"])
+        self.assertNotIn("waits-v", self.state["issues"][0]["body"])
+
+    def test_a_wait_for_a_runner_does_not_hide_a_failed_mirror(self):
+        self.state["jobs"]["7"] = [job(MAC, "cancelled", 0)]
+        self.state["annotations"]["1"] = [NO_RUNNER]
+        self.assertEqual(self.report("cancelled", days=1, MIRROR="error"), 0, self.output)
+        self.assertIn("mirror-error", self.state["issues"][0]["body"])
+
+    def test_a_merge_that_did_not_land_leaves_the_issue_open(self):
+        self.report("skipped", STATE="conflict", CONFLICTS="[]")
+        body = self.state["issues"][0]["body"]
+        for values in ({"STATE": "waits", "REASON": "0"}, {"LAND": "waits"}, {"LAND": "moved"}):
+            with self.subTest(values):
+                self.assertEqual(self.report("success", **values), 0, self.output)
+                self.assertEqual((self.state["issues"][0]["state"], self.state["issues"][0]["body"]), ("open", body))
+        self.report("skipped", STATE="up-to-date")
+        self.assertEqual(self.state["issues"][0]["state"], "closed")
+
+    def test_the_days_of_a_wait_are_those_of_the_oldest_waiting_commit(self):
+        self.env["GIT_COMMITTER_DATE"] = f"@{int(time.time()) - 9 * 86400 - 60} +0000"
+        self.commit({"src/fork.cpp": "staged long ago\n"}, "feat: staged long ago")
+        del self.env["GIT_COMMITTER_DATE"]
+        self.commit({"src/fork.cpp": "staged now\n"}, "feat: staged now")
+        self.push("HEAD:refs/heads/merge-staging")
+        self.git("reset", "-q", "--hard", "HEAD~2")
+        self.prepare({"onslicer/a.json": "{}\n"})
+        self.assertEqual((self.result["state"], self.result["reason"]), ("waits", "9"), self.output)
+
+    def test_an_old_commit_that_a_staged_merge_brings_does_not_count(self):
+        self.git("checkout", "-q", "-b", "side")
+        self.env["GIT_COMMITTER_DATE"] = f"@{int(time.time()) - 30 * 86400} +0000"
+        self.commit({"src/side.cpp": "1\n"}, "feat: old")
+        del self.env["GIT_COMMITTER_DATE"]
+        self.git("checkout", "-q", "onslicer")
+        self.git("merge", "-q", "--no-ff", "-m", "merge side", "side")
+        self.push("HEAD:refs/heads/merge-staging")
+        self.git("reset", "-q", "--hard", "HEAD^")
+        self.prepare({"onslicer/a.json": "{}\n"})
+        self.assertEqual((self.result["state"], self.result["reason"]), ("waits", "0"), self.output)
+
     def test_a_week_of_waiting_is_reported(self):
         self.assertEqual(self.report("skipped", STATE="waits", REASON="6"), 0, self.output)
         self.assertEqual(self.state["issues"], [])
         self.assertEqual(self.report("skipped", STATE="waits", REASON="7"), 0, self.output)
         self.assertIn("waits-v" + NEW, self.state["issues"][0]["body"])
+        self.assertIn("do not merge or delete", self.state["issues"][0]["body"])
 
     def test_a_merge_without_conflict_markers_is_pushed(self):
         self.assertNotEqual(self.prepare({"onslicer/a.json": "<<<<<<<\n"}), "", self.output)

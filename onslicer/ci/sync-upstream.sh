@@ -117,10 +117,11 @@ cmd_mirror() {
   fi
 }
 
-# The branch on which somebody tests commits for onslicer, or nothing. A sync that lands before
-# them would make their push fail, and all their tests would start again. updates.py waits for the same.
+# The branch on which somebody tests commits for onslicer and the time of the oldest of them, or
+# nothing. A sync that lands before them would make their push fail, and all their tests would start
+# again. updates.py waits for the same.
 staged_commits() {
-  local name list ahead
+  local name list ahead first oldest="" branch=""
   [ "$TARGET" = "$DEFAULT_TARGET" ] || return 0
   list=$(git ls-remote origin refs/heads/merge-staging refs/heads/merge-staging-wip) || return 1
   git fetch --quiet --no-tags origin "+refs/heads/$TARGET:refs/remotes/origin/$TARGET" || return 1
@@ -128,11 +129,15 @@ staged_commits() {
     [ -n "$name" ] || continue
     git fetch --quiet --no-tags origin "$name" || return 1
     ahead=$(git rev-list --count "refs/remotes/origin/$TARGET..FETCH_HEAD") || return 1
-    if [ "$ahead" != 0 ]; then
-      echo "${name#refs/heads/}"
-      return 0
+    [ "$ahead" != 0 ] || continue
+    # The branch's own line only: a merge brings commits that can be much older.
+    first=$(git log --first-parent --format=%ct "refs/remotes/origin/$TARGET..FETCH_HEAD" | sort -n | sed -n 1p) || return 1
+    if [ -z "$oldest" ] || [ "$first" -lt "$oldest" ]; then
+      oldest=$first
+      branch=${name#refs/heads/}
     fi
   done <<< "$list"
+  [ -z "$branch" ] || echo "$branch $oldest"
 }
 
 # --- prepare: find the tag, build the merge commit, open or reuse the PR --------------
@@ -189,8 +194,9 @@ cmd_prepare() {
   local staged
   staged=$(staged_commits)
   if [ -n "$staged" ]; then
-    echo "::notice::$tag waits: $staged has commits that are not on $TARGET yet."
-    output reason "$((($(date +%s) - $(git log -1 --format=%ct "$tag_sha")) / 86400))"
+    echo "::notice::$tag waits: ${staged% *} has commits that are not on $TARGET yet."
+    # Days, counted from the oldest waiting commit: a newer tag does not start the count again.
+    output reason "$((($(date +%s) - ${staged#* }) / 86400))"
     finish_prepare waits
   fi
 
@@ -320,7 +326,7 @@ cmd_land() {
   local staged
   staged=$(staged_commits)
   if [ -n "$staged" ]; then
-    echo "::notice::Not landed: $staged has commits that are not on $TARGET yet."
+    echo "::notice::Not landed: ${staged% *} has commits that are not on $TARGET yet."
     output result waits
     exit 0
   fi
@@ -387,6 +393,9 @@ new_note="Upstream added a new workflow file. The run's summary names it. A push
 
 cmd_report() {
   local problems="" kind="" body issue old_kind failed facts days
+  # true: nothing is known about the merge today. Then an open issue is neither closed nor
+  # rewritten, unless there is another problem to report.
+  local leave=false
   # Every day, because a person may have pushed the last merge.
   disable_inherited || echo "::warning::The inherited workflows could not be checked."
   add() { kind="$kind $1"; problems="$problems### $2"$'\n\n'"$3"$'\n\n'; }
@@ -413,13 +422,12 @@ git fetch upstream && git push origin upstream/master:refs/heads/master
   case "$STATE" in
     up-to-date) ;;
     waits)
-      # REASON: how many days old the version is.
+      # REASON: how many days old the oldest waiting commit is.
       if [ "$REASON" -lt 7 ]; then
-        echo "Leaving the tracking issue as it is."
-        output needs_person false
-        exit 0
-      fi
-      add "waits-$TAG" "$TAG waits for merge-staging" "\`merge-staging\` or \`merge-staging-wip\` has commits that are not on \`$TARGET\` yet, and the version is more than a week old. Merge them, or delete the branch. The next sync goes on by itself." ;;
+        leave=true
+      else
+        add "waits-$TAG" "$TAG waits for merge-staging" "\`merge-staging\` or \`merge-staging-wip\` has commits that are not on \`$TARGET\`, and the oldest of them is more than a week old. They may still be in testing: do not merge or delete the branch to get the sync going; tell the owner. The sync goes on by itself when neither branch has commits that \`$TARGET\` lacks."
+      fi ;;
     conflict) add "conflict-$TAG" "$TAG conflicts with the fork's changes" "$(local_merge_steps)" ;;
     known-red) add "red-$TAG" "$TAG does not build with the fork's changes" "The same commit failed before, so it was not built again. Fix it on \`$TARGET\` or on \`$BRANCH\`; to retry unchanged, run the sync workflow with \`force\`." ;;
     blocked)
@@ -453,7 +461,7 @@ $(local_merge_steps)" ;;
               if [ "$TARGET" = "$DEFAULT_TARGET" ] && [ "$RELEASE" != success ]; then
                 add "release-$TAG" "$TAG landed but was not released" "Run \`gh workflow run onslicer-ci.yml --ref $TARGET\` to build and publish it again."
               fi ;;
-            moved | waits) ;;
+            moved | waits) leave=true ;;
             workflows) add "land-$TAG" "$TAG is tested but has to be landed by hand" "$token_note
 
 \`\`\`
@@ -473,23 +481,28 @@ git fetch origin && git push origin $SHA:refs/heads/$TARGET
           days=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json createdAt \
             --jq '(now - (.createdAt | fromdateiso8601)) / 86400 | floor')
           if [ "$dropped" = 4 ] || { [ "$dropped" = 0 ] && [ "$days" -lt 2 ]; }; then
-            echo "Leaving the tracking issue as it is."
-            output needs_person false
-            exit 0
-          fi
-          add "no-runner-$TAG" "$TAG waits for a macOS runner" "GitHub had no macOS arm64 runner that could build it. Its pull request is $days days old. Nothing is broken, and nothing is lost by waiting: it is tried again about every hour, and it lands and is released by itself when GitHub has a runner.
+            leave=true
+          else
+            add "no-runner-$TAG" "$TAG waits for a macOS runner" "GitHub had no macOS arm64 runner that could build it. Its pull request is $days days old. Nothing is broken, and nothing is lost by waiting: it is tried again about every hour, and it lands and is released by itself when GitHub has a runner.
 
 To try at once:
 
 \`\`\`
 gh workflow run onslicer-retry-lost-runner.yml --repo $GITHUB_REPOSITORY
-\`\`\`" ;;
+\`\`\`"
+          fi ;;
         *)
           set_status "$SHA" failure "Build or tests failed"
           add "red-$TAG" "$TAG does not build with the fork's changes" "Merged, but the build or the tests failed. Fix it on \`$TARGET\` or on \`$BRANCH\`; the next sync picks it up." ;;
       esac ;;
     *) add prepare-error "The sync failed before it could merge" "See the \`prepare\` job of the run." ;;
   esac
+
+  if [ -z "$problems" ] && [ "$leave" = true ]; then
+    echo "Leaving the tracking issue as it is."
+    output needs_person false
+    return
+  fi
 
   issue=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --label "$LABEL" --limit 100 \
     --json number,title --jq "[.[] | select(.title == \"$ISSUE_TITLE\")][0].number // empty")

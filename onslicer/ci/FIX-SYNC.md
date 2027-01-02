@@ -46,6 +46,7 @@ The JSON block in the body has:
 | `version-<tag>`, `markers-<tag>` | Step 3: restore `version.inc` from the tag, or remove the conflict markers. |
 | `token-<tag>`, `land-<tag>`, `mirror` | A token problem. The issue has the exact commands. |
 | `new-workflow-<tag>`, `land-new-workflow-<tag>`, `mirror-new-workflow` | Upstream added a workflow file, and a push could start it. Report what its `on:`, `permissions:` and jobs do. The push is the owner's. |
+| `waits-<tag>` | Nothing to fix. The commits on the staging branch may be in testing: do not merge or delete it; tell the owner. |
 | `no-runner-<tag>` | Nothing to fix. It is tried again every hour, and lands by itself. |
 | `skipped-<tag>` | See "Skipped stable release" below. |
 | `release-<tag>` | The merge is in, only the release is missing. The issue has the command. |

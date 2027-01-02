@@ -178,7 +178,8 @@ The search only knows the patterns in `onslicer/ci/new-code-patterns.txt`: it lo
 2. If upstream has a newer release, stable or pre-release, merges its tag into
    `onslicer` on the branch `onslicer-sync/<tag>` and opens a PR, or reuses the open one.
    It waits while `merge-staging` or `merge-staging-wip` has commits that `onslicer` lacks, and asks again
-   before step 4. When the version is a week old, the tracking issue says so.
+   before step 4. When the oldest waiting commit is a week old, the tracking issue says so.
+   The week is counted from the commit date, so work committed long before its push is reported early.
 3. Runs the whole CI on that exact merge commit.
 4. Green: fast-forwards `onslicer` to the tested commit, which marks the PR as merged, and
    publishes that build as a release.
