@@ -77,11 +77,17 @@ std::string to_string(Target target)
     switch (target) {
     case Target::Studio: return "studio";
     case Target::Connect: return "connect";
+    case Target::Here: return "here";
     default: return "ask";
     }
 }
 
-Target target_from_string(std::string_view text) { return text == "studio" ? Target::Studio : text == "connect" ? Target::Connect : Target::Ask; }
+Target target_from_string(std::string_view text)
+{
+    for (const Target target : { Target::Studio, Target::Connect, Target::Here })
+        if (text == to_string(target)) return target;
+    return Target::Ask;
+}
 
 const char *display_name(Target target)
 {
@@ -200,10 +206,11 @@ void prune_handoff_folders(const fs::path &temp, std::time_t now, int days)
 
 std::optional<std::string> find_target(const System &system, Target target, const std::string &given)
 {
+    if (target != Target::Studio && target != Target::Connect) return std::nullopt; // no other app
     const std::string configured = given.substr(0, given.find_last_not_of("/\\") + 1);
     // A path that was set by hand is the only choice. If it is wrong, nothing else is opened in its place. An app, not a
     // script or a folder: Windows would run a .cmd file through its shell.
-    if (target != Target::Ask && !configured.empty())
+    if (!configured.empty())
         return ends_with(configured, system.platform == Platform::Windows ? ".exe" : ".app") && !same_path(configured, system.own_path) && system.exists(configured) ?
                    std::optional<std::string>(configured) : std::nullopt;
     switch (target) {
@@ -215,7 +222,7 @@ std::optional<std::string> find_target(const System &system, Target target, cons
 
 bool open_in_target(const System &system, Target target, const std::string &app, const std::string &file, const std::string &name, std::string &error, const LateFailure &late, bool *started)
 {
-    if (target == Target::Ask || app.empty()) {
+    if ((target != Target::Studio && target != Target::Connect) || app.empty()) {
         error = "no target";
         return false;
     }

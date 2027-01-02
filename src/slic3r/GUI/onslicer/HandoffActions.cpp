@@ -7,6 +7,7 @@
 #include "libslic3r/Utils.hpp"
 #include "libslic3r/libslic3r.h"
 #include "slic3r/GUI/GUI.hpp"
+#include "slic3r/GUI/GLToolbar.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
 #include "slic3r/GUI/I18N.hpp"
 #include "slic3r/GUI/MainFrame.hpp"
@@ -49,7 +50,13 @@ std::string configured_path(Target target) { return settings().get(SECTION, targ
 
 std::optional<std::string> installed(Target target) { return find_target(this_computer(), target, configured_path(target)); }
 
-wxString name_of(Target target) { return from_u8(display_name(target)); }
+wxString name_of(Target target) { return target == Target::Here ? _L("Print from this app") : from_u8(display_name(target)); }
+
+bool bambu_printer()
+{
+    PresetBundle *bundle = wxGetApp().preset_bundle;
+    return !bundle || bundle->printers.get_edited_preset().is_bbl_vendor_preset(bundle);
+}
 
 void show_message(wxWindow *parent, const wxString &text, long style)
 {
@@ -91,28 +98,31 @@ wxString not_installed(Target target)
                _L("The official Bambu Studio is not installed on this computer. Install it from the Bambu Lab website, or choose Bambu Connect under Preferences > Send sliced plates to.");
 }
 
-// Ask when the user closed the question.
+// Ask when the user closed the question, or when the choice to print from this app was not saved.
 Target ask_target(wxWindow *parent)
 {
     const bool studio = installed(Target::Studio).has_value(), connect = installed(Target::Connect).has_value();
-    if (!studio && !connect) {
-        show_message(parent, _L("Neither the official Bambu Studio nor Bambu Connect is installed on this computer. Install one of them from the Bambu Lab website to print."), wxICON_WARNING);
-        return Target::Ask;
-    }
-    MsgNoteDialog dialog(parent, _L("Send to ..."), wxICON_QUESTION);
-    dialog.AddMessage(_L("Which app should open the sliced file? You choose the AMS slots and start the print there."));
-    if (!studio || !connect)
+    const bool other = studio || connect; // is there another app to hand the file to?
+    MsgNoteDialog dialog(parent, _L("Send to ..."), other ? wxICON_QUESTION : wxICON_WARNING);
+    dialog.AddMessage(other ? _L("Which app should open the sliced file? You choose the AMS slots and start the print there.") :
+                              _L("Neither the official Bambu Studio nor Bambu Connect is installed on this computer. Install one of them from the Bambu Lab website, or choose \"Print from this app\"."));
+    if (studio != connect)
         dialog.AddNote(wxString::Format(_L("%s is not installed on this computer."), name_of(studio ? Target::Connect : Target::Studio)));
     // Set by hand, and not checked for the vendor's signature: say what will be started.
     for (const Target target : { Target::Studio, Target::Connect })
         if (const std::string path = configured_path(target); !path.empty() && (target == Target::Studio ? studio : connect))
             dialog.AddNote(wxString::Format(_L("For %s your settings name this program: %s"), name_of(target), from_u8(path)));
+    dialog.AddNote(_L("\"Print from this app\" is remembered. You can change it in the preferences."));
     if (studio) dialog.AddButton(wxID_YES, name_of(Target::Studio), true);
     if (connect) dialog.AddButton(wxID_NO, name_of(Target::Connect), !studio);
+    dialog.AddButton(wxID_APPLY, name_of(Target::Here));
     dialog.AddButton(wxID_CANCEL, _L("Cancel"));
-    dialog.show_dsa_button(_L("Always use this app"));
+    if (other) dialog.show_dsa_button(_L("Always use this app"));
     dialog.Finalize();
     const int    answer = window_loop([&] { return dialog.ShowModal(); });
+    // The locks look at what is saved, so there is no "only this time".
+    if (answer == wxID_APPLY)
+        return save_target(parent, Target::Here, update_send_label) ? Target::Here : Target::Ask;
     const Target target = answer == wxID_YES ? Target::Studio : answer == wxID_NO ? Target::Connect : Target::Ask;
     if (target != Target::Ask && dialog.get_checkbox_state())
         save_target(parent, target, update_send_label);
@@ -170,14 +180,16 @@ std::string sliced_file(Plater *plater, bool all_plates, const std::string &name
     return {};
 }
 
-const Target targets[] = { Target::Ask, Target::Studio, Target::Connect };
+const Target targets[] = { Target::Ask, Target::Studio, Target::Connect, Target::Here };
 
 int row_of(Target target) { return int(std::find(std::begin(targets), std::end(targets), target) - std::begin(targets)); }
 
-void fill_target_row(wxBoxSizer *row, wxWindow *parent, const std::function<void()> &changed)
+void fill_target_row(wxBoxSizer *rows, wxWindow *parent, const std::function<void()> &changed)
 {
     // The measures of the other rows, see the top of Preferences.cpp.
-    const wxString tooltip = wxString::Format(_L("%s does not print by itself. It opens the sliced file in this app, and you start the print there."), SLIC3R_APP_FULL_NAME);
+    const wxString tooltip = wxString::Format(_L("Bambu Studio and Bambu Connect open the sliced file, and you start the print there. \"Print from this app\" opens the print window of %s."), SLIC3R_APP_FULL_NAME);
+    auto *row = new wxBoxSizer(wxHORIZONTAL);
+    rows->Add(row, wxSizerFlags().Expand());
     row->AddSpacer(parent->FromDIP(64));
     row->SetMinSize(wxSize(-1, parent->FromDIP(24)));
     auto *title = new ::Label(parent, ::Label::Body_14, _L("Send sliced plates to"));
@@ -185,7 +197,7 @@ void fill_target_row(wxBoxSizer *row, wxWindow *parent, const std::function<void
     title->SetToolTip(tooltip);
     row->Add(title, wxSizerFlags().CenterVertical().Proportion(1).Border(wxRIGHT, parent->FromDIP(20)));
 
-    auto *box = new ::ComboBox(parent, wxID_ANY, wxEmptyString, wxDefaultPosition, wxSize(parent->FromDIP(144), -1), 0, nullptr, wxCB_READONLY);
+    auto *box = new ::ComboBox(parent, wxID_ANY, wxEmptyString, wxDefaultPosition, wxSize(parent->FromDIP(168), -1), 0, nullptr, wxCB_READONLY);
     box->SetFont(::Label::Body_13);
     box->GetDropDown().SetFont(::Label::Body_13);
     box->SetToolTip(tooltip);
@@ -195,10 +207,15 @@ void fill_target_row(wxBoxSizer *row, wxWindow *parent, const std::function<void
     box->Bind(wxEVT_COMBOBOX, [box, parent, changed](wxCommandEvent &) {
         guarded("the choice of the app that gets sliced plates", [&] {
             const int i = box->GetSelection();
-            if (i >= 0 && i < 3 && !save_target(parent, targets[i], changed)) box->SetSelection(row_of(target_setting()));
+            if (i >= 0 && i < int(std::size(targets)) && !save_target(parent, targets[i], changed)) box->SetSelection(row_of(target_setting()));
         });
     });
     row->Add(box, wxSizerFlags().CenterVertical().Border(wxRIGHT, parent->FromDIP(24)));
+
+    auto *note = new ::Label(parent, ::Label::Body_12, _L("Printing from this app may not work. Then choose Bambu Studio or Bambu Connect here."));
+    note->SetForegroundColour(ThemeColor::TextSecondary);
+    note->Wrap(parent->FromDIP(640 - 64 - 24));
+    rows->Add(note, wxSizerFlags().Border(wxLEFT, parent->FromDIP(64)));
 }
 
 wxString sent_but(Target target)
@@ -206,14 +223,30 @@ wxString sent_but(Target target)
     return wxString::Format(_L("%s was asked to open the sliced file, but something after that did not work here. Look in %s whether the file is there. No print was started from here."), name_of(target), name_of(target));
 }
 
+// After the choice to print from this app, with a printer of another vendor. Upstream prints there through a print host, and
+// only the plate that is open. Presses its button when that is enabled, and otherwise says what is missing.
+void print_on_host(Plater *plater, bool all_plates)
+{
+    guarded("the first print from this app", [&] {
+        const auto *host = wxGetApp().preset_bundle->printers.get_edited_preset().config.option<ConfigOptionString>("print_host");
+        if (!host || host->value.empty())
+            tell_later(plater, _L("Your choice is saved. To print on this printer from this app, set up its print host first."));
+        else if (all_plates || !wxGetApp().mainframe->m_print_enable)
+            tell_later(plater, _L("Your choice is saved. On this printer, this app prints only the plate that is open. Choose the plate and press \"Print\"."));
+        else
+            wxPostEvent(plater, SimpleEvent(EVT_GLTOOLBAR_SEND_GCODE));
+    }, [&](const std::string &) { tell_later(plater, _L("Your choice is saved, but no print was started. Press \"Print\" to try again.")); });
+}
+
 } // namespace
 
-void send_to(Plater *plater, bool all_plates)
+bool send_to(Plater *plater, bool all_plates)
 {
+    if (prints_here()) return false;
     // Upstream's own check of the version, before anything is sent. The hooks stand above upstream's call. It can open a
     // window of the app, so it stands before the guard.
     if (!wxGetApp().check_send_print_version_policy())
-        return;
+        return true;
     Target target = Target::Ask;
     bool   opened = false; // a sliced file or G-code opened for viewing: there is no project
     guarded_handoff([&](bool &started) {
@@ -221,6 +254,7 @@ void send_to(Plater *plater, bool all_plates)
         target = target_setting();
         if (target == Target::Ask && (target = ask_target(plater)) == Target::Ask)
             return;
+        if (target == Target::Here) return; // chosen just now, see below
         const std::optional<std::string> app = installed(target);
         if (!app) {
             show_message(plater, not_installed(target), wxICON_WARNING);
@@ -234,6 +268,10 @@ void send_to(Plater *plater, bool all_plates)
             open_file(plater, target, *app, file, name, started);
     }, [&](bool started) { tell_later(plater, started ? sent_but(target) : opened ? _L("The file was not sent. No print was started. It is still open here.") :
                                                                                          _L("The sliced file was not sent. No print was started. Your project is still open.")); });
+    if (target != Target::Here || !prints_here()) return true;
+    if (bambu_printer()) return false;
+    print_on_host(plater, all_plates);
+    return true;
 }
 
 void open_project_in_studio(Plater *plater)
@@ -264,21 +302,25 @@ void open_project_in_studio(Plater *plater)
     });
 }
 
-void explain_no_print(wxWindow *parent)
+bool explain_no_print(wxWindow *parent)
 {
+    if (prints_here()) return false;
     guarded("the message that nothing is printed", [&] {
-        show_message(parent, wxString::Format(_L("%s does not start prints. Use the official Bambu Studio or Bambu Handy for this one."), SLIC3R_APP_FULL_NAME), wxICON_INFORMATION);
+        show_message(parent, wxString::Format(_L("%s starts prints only when \"Send sliced plates to\" in the preferences is set to \"Print from this app\". Otherwise, use the official Bambu Studio or Bambu Handy for this one."), SLIC3R_APP_FULL_NAME), wxICON_INFORMATION);
     });
+    return true;
 }
 
 bool no_print(wxString &error_message)
 {
-    error_message = wxString::Format(_L("%s does not start prints, and a calibration is a print. Run it in the official Bambu Studio."), SLIC3R_APP_FULL_NAME);
+    if (prints_here()) return false;
+    error_message = wxString::Format(_L("%s starts prints only when \"Send sliced plates to\" in the preferences is set to \"Print from this app\", and a calibration is a print. Otherwise, run it in the official Bambu Studio."), SLIC3R_APP_FULL_NAME);
     return true;
 }
 
 wxString send_label(bool all_plates)
 {
+    if (prints_here()) return all_plates ? _L("Print all") : _L("Print plate");
     const Target target = target_setting();
     if (target == Target::Ask)
         return all_plates ? _L("Send all to ...") : _L("Send to ...");
@@ -288,13 +330,22 @@ wxString send_label(bool all_plates)
 void update_send_label()
 {
     MainFrame *window = wxGetApp().mainframe;
-    if (window->m_print_select != MainFrame::ePrintPlate && window->m_print_select != MainFrame::ePrintAll) return;
+    const int  selected = window->m_print_select;
+    const bool here = prints_here(), sends = selected == MainFrame::ePrintPlate || selected == MainFrame::ePrintAll;
+    const bool exports = selected == MainFrame::eExportGcode || selected == MainFrame::eExportSlicedFile || selected == MainFrame::eExportAllSlicedFile;
+    // The other menu does not have this action, or not for this printer. So it begins as with a new printer.
+    if (here ? sends && !bambu_printer() : !sends && !exports) {
+        window->m_print_enable = true; // else it is not looked at again
+        return window->set_print_button_to_default(here ? MainFrame::eSendGcode : MainFrame::ePrintPlate);
+    }
+    if (!sends) return;
     window->m_print_btn->SetLabel(send_label(window->m_print_select == MainFrame::ePrintAll));
     window->Layout();
 }
 
-void show_send_menu(wxWindow *parent, wxWindow *button, bool bambu_printer, std::function<void(int, const wxString &)> select)
+bool show_send_menu(wxWindow *parent, wxWindow *button, bool bambu_printer, std::function<void(int, const wxString &)> select)
 {
+    if (prints_here()) return false;
     guarded("opening the menu for sending", [&] {
         SidePopup *menu = new SidePopup(parent);
         auto add = [&](int type, const wxString &label) {
@@ -320,13 +371,14 @@ void show_send_menu(wxWindow *parent, wxWindow *button, bool bambu_printer, std:
         }
         menu->Popup(button);
     }, [&](const std::string &) { tell_later(parent, _L("The menu could not be opened.")); });
+    return true;
 }
 
 wxSizer *create_target_row(wxWindow *parent, std::function<void()> changed)
 {
-    auto *row = new wxBoxSizer(wxHORIZONTAL);
-    guarded("the row for the app that gets sliced plates", [&] { fill_target_row(row, parent, changed); });
-    return row;
+    auto *rows = new wxBoxSizer(wxVERTICAL);
+    guarded("the row for the app that gets sliced plates", [&] { fill_target_row(rows, parent, changed); });
+    return rows;
 }
 
 }}} // namespace Slic3r::GUI::Onslicer

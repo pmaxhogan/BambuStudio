@@ -37,6 +37,63 @@ std::vector<std::string> bodies(const std::string &text, const std::string &head
     return out;
 }
 
+// Without comments. What looks like one inside of a string or a character stays.
+std::string without_comments(const std::string &code)
+{
+    std::string out;
+    for (size_t i = 0; i < code.size();) {
+        if (code.compare(i, 2, "//") == 0) {
+            i = std::min(code.find('\n', i), code.size());
+        } else if (code.compare(i, 2, "/*") == 0) {
+            const size_t end = code.find("*/", i + 2);
+            i                = end == std::string::npos ? code.size() : end + 2;
+        } else if (code[i] == '"' || code[i] == '\'') {
+            size_t end = i + 1;
+            while (end < code.size() && code[end] != code[i]) end += code[end] == '\\' ? 2 : 1;
+            end = std::min(end + 1, code.size());
+            out += code.substr(i, end - i);
+            i = end;
+        } else {
+            out += code[i++];
+        }
+    }
+    return out;
+}
+
+// Each line without the blanks around it.
+std::string trimmed_lines(const std::string &code)
+{
+    std::string out = "\n";
+    for (size_t begin = 0; begin < code.size();) {
+        const size_t end  = std::min(code.find('\n', begin), code.size());
+        std::string  line = code.substr(begin, end - begin);
+        line.erase(line.find_last_not_of(" \t") + 1);
+        line.erase(0, line.find_first_not_of(" \t"));
+        out += line + "\n";
+        begin = end + 1;
+    }
+    return out;
+}
+
+// Where these whole lines are in trimmed_lines(). A hook that is switched off by something around it, like
+// `if (false && ...)`, is another line.
+size_t lines_with(const std::string &code, const std::string &statement) { return code.find("\n" + statement + "\n"); }
+
+// A lock: `statement`, whole, has its lines for itself before anything in `later`.
+void check_lock(const std::string &file, const std::string &head, const std::string &statement, const std::string &later, size_t count = 1)
+{
+    INFO(file << ": " << head);
+    const auto found = bodies(read(file), head);
+    REQUIRE(found.size() == count);
+    for (const std::string &body : found) {
+        const std::string code = trimmed_lines(without_comments(body));
+        const size_t      at = lines_with(code, statement), action = code.find(later);
+        REQUIRE(at != std::string::npos);
+        REQUIRE(action != std::string::npos); // else upstream changed the function: look at it again
+        CHECK(at < action);
+    }
+}
+
 // `hook` comes first, before anything in `later`.
 void check_hook(const std::string &file, const std::string &head, const std::string &hook, const std::string &later, size_t count = 1)
 {
@@ -53,38 +110,77 @@ void check_hook(const std::string &file, const std::string &head, const std::str
 
 } // namespace
 
+TEST_CASE("A lock that is commented out or switched off is not found", "[handoff][hooks]")
+{
+    const std::string lock = "if (refuse(\"a // b\")) return;";
+    CHECK(lines_with(trimmed_lines(without_comments("{\n    " + lock + " // fork code\n")), lock) == 2);
+    CHECK(lines_with(trimmed_lines("{\n    if (!store())\n        return false;\n"), "if (!store())\nreturn false;") == 2);
+    for (const std::string off : { "// " + lock, "/* " + lock + " */", "/*\n" + lock + "\n*/", std::string("if (false && refuse(\"a // b\")) return;"), "if (false) " + lock,
+                                   std::string("refuse(\"a // b\");") }) {
+        INFO(off);
+        CHECK(lines_with(trimmed_lines(without_comments("{\n    " + off + "\n")), lock) == std::string::npos);
+    }
+}
+
 TEST_CASE("Every action that would print or upload is rerouted", "[handoff][hooks]")
 {
     const std::string plater = "GUI/Plater.cpp";
-    check_hook(plater, "void Plater::priv::on_action_print_plate(SimpleEvent&)", "return Onslicer::send_to(q, false);", "m_select_machine_dlg");
-    check_hook(plater, "void Plater::priv::on_action_print_all(SimpleEvent&)", "return Onslicer::send_to(q, true);", "m_select_machine_dlg");
-    check_hook(plater, "void Plater::priv::on_action_send_to_printer(bool", "return Onslicer::send_to(q, isall);", "m_send_to_sdcard_dlg");
-    check_hook(plater, "void Plater::priv::on_action_send_to_multi_machine(", "return Onslicer::send_to(q, false);", "m_send_multi_dlg");
-    check_hook(plater, "void Plater::priv::on_action_print_plate_from_sdcard(", "return Onslicer::explain_no_print(q);", "m_select_machine_dlg");
-    check_hook(plater, "bool Plater::show_print_queue_dialog(", "Onslicer::explain_no_print(this); return false;", "m_select_machine_dlg");
-    check_hook(plater, "void Plater::send_gcode_legacy(", "return Onslicer::send_to(this, false);", "PrintHostJob");
-    check_hook("GUI/ExtrusionCalibration.cpp", "void ExtrusionCalibration::on_click_cali(", "return Onslicer::explain_no_print(this);", "command_start_extrusion_cali");
-    check_hook("Utils/CalibUtils.cpp", "void CalibUtils::send_to_print(", "no_print(error_message)) return;", "print_job", 2);
+    check_lock(plater, "void Plater::priv::on_action_print_plate(SimpleEvent&)", "if (Onslicer::send_to(q, false)) return;", "m_select_machine_dlg");
+    check_lock(plater, "void Plater::priv::on_action_print_all(SimpleEvent&)", "if (Onslicer::send_to(q, true)) return;", "m_select_machine_dlg");
+    check_lock(plater, "void Plater::priv::on_action_send_to_printer(bool", "if (Onslicer::send_to(q, isall)) return;", "m_send_to_sdcard_dlg");
+    check_lock(plater, "void Plater::priv::on_action_send_to_multi_machine(", "if (Onslicer::send_to(q, false)) return;", "m_send_multi_dlg");
+    check_lock(plater, "void Plater::priv::on_action_print_plate_from_sdcard(", "if (Onslicer::explain_no_print(q)) return;", "m_select_machine_dlg");
+    check_lock(plater, "bool Plater::show_print_queue_dialog(", "if (Onslicer::explain_no_print(this)) return false;", "m_select_machine_dlg");
+    check_lock(plater, "void Plater::send_gcode_legacy(", "if (Onslicer::send_to(this, false)) return;", "PrintHostJob");
+    check_lock("GUI/ExtrusionCalibration.cpp", "void ExtrusionCalibration::on_click_cali(", "if (Onslicer::explain_no_print(this)) return;", "command_start_extrusion_cali");
+    check_lock("Utils/CalibUtils.cpp", "void CalibUtils::send_to_print(", "if (GUI::Onslicer::no_print(error_message)) return;", "print_job", 2);
     // Every calibration that is sliced: refused before it writes files of its own.
     for (const std::string later : { "export_gcode(temp_gcode_path", "store_bbs_3mf(" })
-        check_hook("Utils/CalibUtils.cpp", "bool CalibUtils::process_and_store_3mf(", "no_print(error_message)) return false;", later);
+        check_lock("Utils/CalibUtils.cpp", "bool CalibUtils::process_and_store_3mf(", "if (GUI::Onslicer::no_print(error_message)) return false;", later);
     // These three pass the refusal on, so that the page shows the message.
     for (const std::string fn : { "calib_flowrate(", "calib_generic_PA(", "calib_generic_auto_pa_cali(" })
-        check_hook("Utils/CalibUtils.cpp", "bool CalibUtils::" + fn, "if (!process_and_store_3mf(&model, full_config, params, error_message))\n        return false;", "send_to_print(");
-    check_hook("Utils/CalibUtils.cpp", "void CalibUtils::calib_PA(", "no_print(error_message)) return;", "command_start_pa_calibration");
-    check_hook("Utils/CalibUtils.cpp", "void CalibUtils::calib_flowrate_X1C(", "no_print(error_message)) return;", "command_start_flow_ratio_calibration");
+        check_lock("Utils/CalibUtils.cpp", "bool CalibUtils::" + fn, "if (!process_and_store_3mf(&model, full_config, params, error_message))\nreturn false;", "send_to_print(");
+    check_lock("Utils/CalibUtils.cpp", "void CalibUtils::calib_PA(", "if (GUI::Onslicer::no_print(error_message)) return;", "command_start_pa_calibration");
+    check_lock("Utils/CalibUtils.cpp", "void CalibUtils::calib_flowrate_X1C(", "if (GUI::Onslicer::no_print(error_message)) return;", "command_start_flow_ratio_calibration");
+}
+
+// The functions behind the hooks need the GUI, so this is read in the source: each asks first, and nothing else opens them.
+TEST_CASE("Every lock asks the one function", "[handoff][hooks]")
+{
+    const std::string actions = read("GUI/onslicer/HandoffActions.cpp");
+    for (const std::string head : { "bool send_to(", "bool explain_no_print(", "bool no_print(", "bool show_send_menu(" }) {
+        INFO(head);
+        const auto found = bodies(actions, head);
+        REQUIRE(found.size() == 1);
+        CHECK(found.front().find("\n{\n    if (prints_here()) return false;\n") == 0);
+        // The only other way on to upstream's code: the question saved the third choice, and the one function says so.
+        const std::string rest = found.front().substr(found.front().find("return false;") + 1);
+        CHECK((rest.find("return false;") != std::string::npos) == (head == "bool send_to("));
+    }
+    const std::string send = bodies(actions, "bool send_to(").front(), ask = bodies(actions, "Target ask_target(").front();
+    CHECK(send.find("    if (target != Target::Here || !prints_here()) return true;\n    if (bambu_printer()) return false;\n") != std::string::npos);
+    CHECK(ask.find("return save_target(parent, Target::Here, update_send_label) ? Target::Here : Target::Ask;") != std::string::npos);
+
+    fs::ifstream      in(fs::path(ONSLICER_SOURCE_DIR) / "onslicer/handoff/NoPrint.cpp", std::ios::binary);
+    std::string       text((std::istreambuf_iterator<char>(in)), {});
+    text.erase(std::remove(text.begin(), text.end(), '\r'), text.end());
+    CHECK(text.find("bool refuse_print(const char *entry)\n{\n    if (prints_here()) return false;\n") != std::string::npos);
+    CHECK(text.find("? false : refuse_print(entry);") != std::string::npos);
+    size_t decided = 0;
+    for (size_t at = text.find("Target::Here"); at != std::string::npos; at = text.find("Target::Here", at + 1)) ++decided;
+    CHECK(decided == 1);
 }
 
 TEST_CASE("The functions that print or upload refuse", "[handoff][hooks]")
 {
     const std::string agent = "Utils/NetworkAgent.cpp";
     for (const std::string fn : { "start_print", "start_print_queue_task", "upload_print_queue_content", "start_local_print_with_record", "start_local_print", "start_sdcard_print" })
-        check_hook(agent, "int NetworkAgent::" + fn + "(", "refuse_print(\"" + fn + "\")) return", fn + "_ptr(");
-    check_hook(agent, "int NetworkAgent::start_send_gcode_to_sdcard(", "refuse_upload(\"start_send_gcode_to_sdcard\", params.project_name, bool(update_fn))) return", "start_send_gcode_to_sdcard_ptr(");
-    check_hook("Utils/PrintHost.cpp", "void PrintHostJobQueue::enqueue(", "refuse_print(", "channel_jobs.push");
-    check_hook("GUI/SendToPrinter.cpp", "void SendToPrinterDialog::on_ok(", "refuse_print(\"SendToPrinterDialog::on_ok\")) return;", "m_is_canceled = false");
+        check_lock(agent, "int NetworkAgent::" + fn + "(", "if (Onslicer::refuse_print(\"" + fn + "\")) return BAMBU_NETWORK_ERR_INVALID_HANDLE;", fn + "_ptr(");
+    check_lock(agent, "int NetworkAgent::start_send_gcode_to_sdcard(", "if (Onslicer::refuse_upload(\"start_send_gcode_to_sdcard\", params.project_name, bool(update_fn))) return BAMBU_NETWORK_ERR_INVALID_HANDLE;", "start_send_gcode_to_sdcard_ptr(");
+    check_lock("Utils/PrintHost.cpp", "void PrintHostJobQueue::enqueue(", "if (Onslicer::refuse_print(\"PrintHostJobQueue::enqueue\")) return;", "channel_jobs.push");
+    check_lock("GUI/SendToPrinter.cpp", "void SendToPrinterDialog::on_ok(", "if (Slic3r::Onslicer::refuse_print(\"SendToPrinterDialog::on_ok\")) return;", "m_is_canceled = false");
     for (const std::string fn : { "command_start_extrusion_cali", "command_start_pa_calibration", "command_start_flow_ratio_calibration" })
-        check_hook("GUI/DeviceManager.cpp", "int MachineObject::" + fn + "(", "refuse_print(", "publish_json");
+        check_lock("GUI/DeviceManager.cpp", "int MachineObject::" + fn + "(", "if (Slic3r::Onslicer::refuse_print(\"" + fn + "\")) return -1;", "publish_json");
 
     // A new function of the plugin with one of these words in its name has to be looked at.
     const std::string text = read(agent);
