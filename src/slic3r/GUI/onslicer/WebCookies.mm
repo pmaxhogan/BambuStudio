@@ -16,7 +16,7 @@ static bool matches(NSHTTPCookie *cookie, const std::string &name, const std::st
 }
 
 // Every web view of the app uses the default store, so the view itself is not needed here.
-void read_cookie(wxWebView *, const std::string &name, const std::string &domain, std::function<void(const std::string &)> done)
+void read_cookie(wxWebView *, const std::string &name, const std::string &domain, std::function<void(const std::string &)> done, std::function<void()> failed)
 {
     const std::string wanted_name = name, wanted_domain = domain; // the block outlives the parameters
     [[WKWebsiteDataStore defaultDataStore].httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
@@ -25,7 +25,7 @@ void read_cookie(wxWebView *, const std::string &name, const std::string &domain
                 if (matches(cookie, wanted_name, wanted_domain))
                     return done(cookie.value.UTF8String);
             done({});
-        });
+        }, [&](const std::string &) { failed(); });
     }];
 }
 

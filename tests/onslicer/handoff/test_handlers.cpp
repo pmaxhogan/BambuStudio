@@ -262,6 +262,8 @@ TEST_CASE("What the app calls in the tab, the preferences and the cut runs under
     CHECK(not_guarded(body(read("onslicer/handoff/NoPrint.cpp"), "bool refuse_print(const char *entry)")) == "{if(prints_here())returnfalse;returntrue;}");
     // A tab that was not finished does not go on in the background.
     CHECK(body(shell, "void add_onshape_tab(Notebook *tabs)").find("panel->Destroy();") != std::string::npos);
+    // A cookie that cannot be read ends the check, and is not tried again each second.
+    CHECK(body(read(gui + "WebCheckDialog.cpp"), "void WebCheckDialog::look()").find("}, [this, alive] {\n        if (!alive.expired())\n            safely([this] { finish({}); });\n    });") != std::string::npos);
     // The user hears of it.
     CHECK(body(shell, "static void fill_sharing_row(").find("tell_later(parent, _L(\"The setting was not saved.\"));") != std::string::npos);
     CHECK(body(shell, "void add_onshape_tab(Notebook *tabs)").find("tell_later(nullptr, _L(\"The Onshape tab could not be opened. Restart Onslicer to try again.\"));") != std::string::npos);

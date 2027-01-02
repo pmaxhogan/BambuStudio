@@ -151,9 +151,13 @@ void WebCheckDialog::look()
         return;
     }
     std::weak_ptr<bool> alive = m_alive;
+    // When it cannot be read, the check is over: else each second would fail again.
     read_cookie(m_browser, m_cookie, SITE, [this, alive](const std::string &value) {
         if (!alive.expired() && !value.empty())
             safely([this, &value] { finish(value); });
+    }, [this, alive] {
+        if (!alive.expired())
+            safely([this] { finish({}); });
     });
 }
 
