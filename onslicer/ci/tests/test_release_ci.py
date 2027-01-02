@@ -361,7 +361,7 @@ class Release(Case):
         self.push()
         self.assertEqual(self.run_script("release.sh", "--dry-run", self.packages(OLD, 5), SHA=self.git("rev-parse", "HEAD"),
                                          VERSION=OLD, BUILD="5"), 0, self.output)
-        self.assertIn("Do not open a project of this version with an older build of Onslicer", self.output)
+        self.assertIn("Do not open a project saved with this build in an older build of Onslicer", self.output)
 
     def test_the_notes_end_after_4_kb(self):
         for i in range(100, 300):  # more than a pipe holds

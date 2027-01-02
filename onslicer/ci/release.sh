@@ -238,7 +238,7 @@ Bambu Studio $VERSION with the changes of this fork, build $BUILD. Personal buil
 
 $notes
 
-Do not open a project of this version with an older build of Onslicer: the older build updates parts that you said no to.
+Do not open a project saved with this build in an older build of Onslicer: the older build updates parts that you said no to.
 
 The macOS app is not notarized. After a download with a browser: \`xattr -dr com.apple.quarantine <app>\`.
 
