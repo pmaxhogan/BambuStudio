@@ -102,7 +102,17 @@ wxString not_installed(Target target)
 struct Question : MsgNoteDialog
 {
     using MsgNoteDialog::MsgNoteDialog;
-    void add_space_after_checkbox() { m_dsa_sizer->AddSpacer(FromDIP(BTN_SPACING)); }
+    void add_space_after_checkbox() { m_space = m_dsa_sizer->AddSpacer(FromDIP(BTN_SPACING)); }
+    // The window moved to a screen with another scale.
+    void on_dpi_changed(const wxRect &suggested_rect) override
+    {
+        MsgNoteDialog::on_dpi_changed(suggested_rect);
+        if (m_space) {
+            m_space->AssignSpacer(FromDIP(BTN_SPACING), 0);
+            Layout();
+        }
+    }
+    wxSizerItem *m_space{ nullptr };
 };
 
 // Ask when the user closed the question, or when the choice to print from this app was not saved.
