@@ -75,8 +75,8 @@ only call it cancelled. It also has an hourly schedule, but GitHub can run sched
 Finished jobs keep their results. The summary of the run says since when it is waiting. A green Intel job says nothing
 about arm64; the sync and the releases need the arm64 one.
 
-Off `onslicer`, a newer commit does not cancel a full build started by hand, but the next push still cancels a retried
-run of a push. Once the branch has moved, no further try starts for the older commit.
+Off `onslicer`, a newer commit does not cancel a full build or a tests-only run started by hand, but the next push still
+cancels a retried run of a push. Once the branch has moved, no further try starts for the older commit.
 
 CMake is pinned in `.github/actions/onslicer-toolchain`; the reasons are in that file.
 
@@ -182,7 +182,8 @@ The search only knows the patterns in `onslicer/ci/new-code-patterns.txt`: it lo
    `onslicer` on the branch `onslicer-sync/<tag>` and opens a PR, or reuses the open one.
    It waits while `merge-staging` or `merge-staging-wip` has commits that `onslicer` lacks, and asks again
    before step 4. When the oldest waiting commit is a week old, the tracking issue says so.
-   The week is counted from the commit date, so work committed long before its push is reported early.
+   The week is counted from the commit date, so work committed long before its push is reported early,
+   and a staging branch that is rebased or amended at least once a week is never reported.
 3. Runs the whole CI on that exact merge commit.
 4. Green: fast-forwards `onslicer` to the tested commit, which marks the PR as merged, and
    publishes that build as a release.
