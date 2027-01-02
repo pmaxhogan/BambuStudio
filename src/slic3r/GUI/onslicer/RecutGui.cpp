@@ -433,8 +433,10 @@ void note_cut(const ModelObject &object, int instance, const Transform3d &cut_ma
 
 void explain_cut(ImGuiWrapper &imgui)
 {
-    if (ImGui::IsItemHovered())
-        imgui.tooltip(shape_is_kept(), ImGui::GetFontSize() * 20.f);
+    guarded("the tooltip of the cut", [&] {
+        if (ImGui::IsItemHovered())
+            imgui.tooltip(shape_is_kept(), ImGui::GetFontSize() * 20.f);
+    });
 }
 
 static void store_links(Plater &plater, const std::string &links)

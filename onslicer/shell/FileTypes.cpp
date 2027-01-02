@@ -1,5 +1,7 @@
 #include "FileTypes.hpp"
 
+#include "onslicer/process/Guard.hpp"
+
 #include <initializer_list>
 #include <vector>
 
@@ -249,26 +251,32 @@ std::wstring command_of_this_program()
 
 void claim_file_type(const std::string &setting)
 {
-    const std::wstring extension = extension_of_setting(setting), command = command_of_this_program();
-    if (extension.empty() || command.empty())
-        return;
-    WindowsRegistry registry = real_file_types();
-    tell_windows(tick_in(registry, extension, command));
+    Slic3r::Onslicer::guarded("taking a file type", [&] {
+        const std::wstring extension = extension_of_setting(setting), command = command_of_this_program();
+        if (extension.empty() || command.empty())
+            return;
+        WindowsRegistry registry = real_file_types();
+        tell_windows(tick_in(registry, extension, command));
+    });
 }
 
 void refresh_file_type(const std::wstring &extension)
 {
-    const std::wstring command = command_of_this_program();
-    if (command.empty())
-        return;
-    WindowsRegistry registry = real_file_types();
-    tell_windows(register_file_type(registry, extension, command));
+    Slic3r::Onslicer::guarded("the entry of a file type", [&] {
+        const std::wstring command = command_of_this_program();
+        if (command.empty())
+            return;
+        WindowsRegistry registry = real_file_types();
+        tell_windows(register_file_type(registry, extension, command));
+    });
 }
 
 void untick_file_type(const std::wstring &extension)
 {
-    WindowsRegistry registry = real_file_types();
-    tell_windows(unregister_file_type(registry, extension));
+    Slic3r::Onslicer::guarded("giving back a file type", [&] {
+        WindowsRegistry registry = real_file_types();
+        tell_windows(unregister_file_type(registry, extension));
+    });
 }
 #endif
 
