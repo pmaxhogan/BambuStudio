@@ -100,13 +100,14 @@ OnshapePanel::OnshapePanel(wxWindow *parent) : wxPanel(parent), m_timer(this)
 
     m_dark = wxGetApp().dark_mode();
     Bind(wxEVT_TIMER, [this](wxTimerEvent &) {
-        std::string why;
-        if (Slic3r::Onslicer::guarded("the look at the project", [this] { on_timer(); }, [&why](const std::string &problem) { why = problem; }))
-            m_tick_trouble.works();
-        else if (m_tick_trouble.is_new(why)) {
+        const bool works = Slic3r::Onslicer::guarded("the look at the project", [this] { on_timer(); }, [this](const std::string &why) {
+            if (!m_tick_trouble.is_new(why))
+                return;
             ::Onslicer::plain_log("the look at the project failed: " + why);
             tell_trouble(::Onslicer::look_trouble_text());
-        }
+        });
+        if (works)
+            m_tick_trouble.works();
     });
     // The first tick comes when the main window is up. The engine is started there, so it does not slow the start.
     m_timer.Start(1000);
@@ -180,9 +181,9 @@ void OnshapePanel::tell_sharing_problem()
 
 void OnshapePanel::window_closes()
 {
-    ::Onslicer::plain_log("the window closes");
     m_timer.Stop();
-    m_while_open.close();
+    m_while_open.close(); // nothing that can fail stands before it
+    ::Onslicer::plain_log("the window closes");
 }
 
 // ---- engine ----
@@ -681,18 +682,19 @@ void OnshapePanel::send_cookie(const std::string &id, const std::string &cookie,
     // Its end is waited for before this object goes, see the destructor.
     m_sending_cookie = true;
     m_cookie_sender  = std::thread([this, engine, id, text = body.dump()] {
-        const auto send_it = [&] {
+        // local_http() never throws, so it may be sent when this fails.
+        const bool done = Slic3r::Onslicer::guarded("sending the answer to the check", [&] {
             std::string reply;
             const int   code = ::Onslicer::local_http(engine.port, "POST", "/api/host/web-check", engine.token, text, std::chrono::seconds(10), reply);
             m_sending_cookie = false; // before the page hears of it and tries again
             later([this, id, code] {
                 answer(id, code >= 200 && code < 300, code == ::Onslicer::HTTP_NOT_SENT ? NOT_SENT : code == ::Onslicer::HTTP_NO_ANSWER ? NO_ANSWER : code == 409 ? "Onshape did not accept the check." : "The engine did not accept the answer.");
             });
-        };
-        if (!Slic3r::Onslicer::guarded("sending the answer to the check", send_it)) { // local_http() never throws, so it may be sent
-            m_sending_cookie = false;
-            Slic3r::Onslicer::guarded("telling that something went wrong", [&] { later([this, id] { answer(id, false, NO_ANSWER); }); });
-        }
+        });
+        if (done)
+            return;
+        m_sending_cookie = false;
+        Slic3r::Onslicer::guarded("telling that something went wrong", [&] { later([this, id] { answer(id, false, NO_ANSWER); }); });
     });
 }
 

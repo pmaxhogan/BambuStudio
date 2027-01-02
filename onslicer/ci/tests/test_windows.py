@@ -33,7 +33,8 @@ APP = """load_project save_project new_project load_files add_file check_send_pr
     Close recreate_GUI undo redo""".split()
 # and wrap_before, which has a test of its own
 GUARDS = """guarded later now safely wrap all_or_nothing run_parts handled guarded_handoff show_send_menu create_target_row guarded_check BackgroundUpdate
-    leave_to_helper quietly run_safely run open_in_target swap_folders recording guarded_handoff_around save_target fill_target_row""".split()
+    leave_to_helper quietly run_safely run open_in_target swap_folders recording guarded_handoff_around save_target fill_target_row for_site read_cookie delete_cookie
+    cancel_file_picker_after""".split()
 
 PANEL = "x/OnshapePanel.cpp"
 LOADS = "void OnshapePanel::on_message(Message m)\n{\n    %s\n}\n"  # a place that PLACES knows

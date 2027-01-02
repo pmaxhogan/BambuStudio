@@ -68,7 +68,8 @@ DECIDED = {  # (file, function, call): the guards it may stand in, and why. For 
 # These run what they are given inside of a guard. The tests look for functions of the fork that are missing here.
 GUARDS = ("guarded", "later", "now", "safely", "wrap", "wrap_before", "all_or_nothing", "run_parts", "handled", "guarded_handoff",
           "show_send_menu", "create_target_row", "guarded_check", "BackgroundUpdate", "leave_to_helper", "quietly", "run_safely", "run",
-          "open_in_target", "swap_folders", "recording", "guarded_handoff_around", "save_target", "fill_target_row")
+          "open_in_target", "swap_folders", "recording", "guarded_handoff_around", "save_target", "fill_target_row", "for_site", "read_cookie",
+          "delete_cookie", "cancel_file_picker_after")
 OUTSIDE = {"wrap_before": 1, "guarded_handoff_around": 1}  # but this argument runs outside of the guard, counted from 0
 LATER = ("CallAfter", "Bind")  # what is around these is over when their argument runs
 

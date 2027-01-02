@@ -2,6 +2,7 @@
 
 #include "ForkSettings.hpp"
 #include "Handoff.hpp"
+#include "../process/Guard.hpp"
 
 #include "libslic3r/Utils.hpp"
 
@@ -22,7 +23,7 @@ bool prints_here() noexcept
 bool refuse_print(const char *entry)
 {
     if (prints_here()) return false;
-    BOOST_LOG_TRIVIAL(warning) << "onslicer: refused " << entry << ", prints are handed to the official app";
+    guarded("a line in the log", [&] { BOOST_LOG_TRIVIAL(warning) << "onslicer: refused " << entry << ", prints are handed to the official app"; });
     return true;
 }
 

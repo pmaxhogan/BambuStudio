@@ -142,7 +142,7 @@ static std::string home_folder()
     return home == nullptr ? std::string() : std::string(home);
 }
 
-void plain_log(const std::string &text)
+static void write_line(const std::string &text)
 {
     PlainLog                   &log = the_log();
     std::lock_guard<std::mutex> lock(log.mutex);
@@ -163,6 +163,11 @@ void plain_log(const std::string &text)
     const size_t size = std::strftime(head, sizeof(head), "%Y-%m-%d %H:%M:%S", &time);
     std::snprintf(head + size, sizeof(head) - size, ".%03d [%d] ", milli, pid);
     log.file << head << without_names(text, log.home) << '\n' << std::flush;
+}
+
+void plain_log(const std::string &text) noexcept
+{
+    Slic3r::Onslicer::guarded("a line in the fork's log", [&] { write_line(text); });
 }
 
 void open_plain_log(const fs::path &folder)

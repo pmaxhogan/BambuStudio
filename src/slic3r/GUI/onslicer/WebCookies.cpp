@@ -10,10 +10,15 @@
 
 #include <boost/nowide/convert.hpp>
 
+#include <utility>
+
+#include "onslicer/process/Guard.hpp"
+
 namespace Slic3r { namespace GUI { namespace Onslicer {
 
 using Microsoft::WRL::Callback;
 using Microsoft::WRL::ComPtr;
+using Slic3r::Onslicer::guarded;
 
 static ComPtr<ICoreWebView2CookieManager> cookie_manager(wxWebView *view)
 {
@@ -25,12 +30,12 @@ static ComPtr<ICoreWebView2CookieManager> cookie_manager(wxWebView *view)
     return manager;
 }
 
-static void for_site(wxWebView *view, const std::string &domain, std::function<void(ICoreWebView2CookieManager *, ICoreWebView2CookieList *)> done)
+static void for_site(wxWebView *view, const std::string &domain, std::function<void(ICoreWebView2CookieManager *, ICoreWebView2CookieList *)> done, std::function<void()> failed)
 {
     ComPtr<ICoreWebView2CookieManager> manager = cookie_manager(view);
     if (!manager || FAILED(manager->GetCookies(boost::nowide::widen("https://cad." + domain + "/").c_str(),
-                                               Callback<ICoreWebView2GetCookiesCompletedHandler>([manager, done](HRESULT result, ICoreWebView2CookieList *list) -> HRESULT {
-                                                   done(manager.Get(), SUCCEEDED(result) ? list : nullptr);
+                                               Callback<ICoreWebView2GetCookiesCompletedHandler>([manager, done, failed](HRESULT result, ICoreWebView2CookieList *list) -> HRESULT {
+                                                   guarded("the cookie of the check", [&] { done(manager.Get(), SUCCEEDED(result) ? list : nullptr); }, [&](const std::string &) { failed(); });
                                                    return S_OK;
                                                }).Get())))
         done(nullptr, nullptr);
@@ -57,7 +62,7 @@ static void each(ICoreWebView2CookieList *list, const std::string &name, const s
     }
 }
 
-void read_cookie(wxWebView *view, const std::string &name, const std::string &domain, std::function<void(const std::string &)> done)
+void read_cookie(wxWebView *view, const std::string &name, const std::string &domain, std::function<void(const std::string &)> done, std::function<void()> failed)
 {
     for_site(view, domain, [name, done](ICoreWebView2CookieManager *, ICoreWebView2CookieList *list) {
         std::string value;
@@ -68,18 +73,20 @@ void read_cookie(wxWebView *view, const std::string &name, const std::string &do
             return value.empty();
         });
         done(value);
-    });
+    }, std::move(failed));
 }
 
 void delete_cookie(wxWebView *view, const std::string &name, const std::string &domain, std::function<void()> done)
 {
     for_site(view, domain, [name, done](ICoreWebView2CookieManager *manager, ICoreWebView2CookieList *list) {
-        each(list, name, [manager](ICoreWebView2Cookie *cookie) {
-            manager->DeleteCookie(cookie);
-            return true;
+        guarded("deleting the cookie of the check", [&] {
+            each(list, name, [manager](ICoreWebView2Cookie *cookie) {
+                manager->DeleteCookie(cookie);
+                return true;
+            });
         });
-        done();
-    });
+        done(); // also when that failed: whoever waits goes on
+    }, [] {});
 }
 
 }}} // namespace Slic3r::GUI::Onslicer
@@ -88,7 +95,7 @@ void delete_cookie(wxWebView *view, const std::string &name, const std::string &
 
 namespace Slic3r { namespace GUI { namespace Onslicer {
 
-void read_cookie(wxWebView *, const std::string &, const std::string &, std::function<void(const std::string &)> done) { done({}); }
+void read_cookie(wxWebView *, const std::string &, const std::string &, std::function<void(const std::string &)> done, std::function<void()>) { done({}); }
 void delete_cookie(wxWebView *, const std::string &, const std::string &, std::function<void()> done) { done(); }
 
 }}} // namespace Slic3r::GUI::Onslicer
