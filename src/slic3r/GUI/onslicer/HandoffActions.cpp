@@ -64,6 +64,8 @@ void show_message(wxWindow *parent, const wxString &text, long style)
     window_loop([&] { return dialog.ShowModal(); });
 }
 
+} // namespace
+
 // After the step that has a problem: a menu or a list is closed by then. A window that the same handler opens later can
 // still show it first. `parent` may be gone too.
 void tell_later(wxWindow *parent, const wxString &text)
@@ -73,6 +75,8 @@ void tell_later(wxWindow *parent, const wxString &text)
         guarded("a message of the hand-off", [&] { if (!wxGetApp().is_closing()) show_message(window ? window.get() : wxGetApp().mainframe, text, wxICON_WARNING); });
     });
 }
+
+namespace {
 
 // Writes the choice, and runs changed() after that. False when it was not saved. The user hears what did not work.
 bool save_target(wxWindow *parent, Target target, const std::function<void()> &changed)
@@ -331,7 +335,8 @@ bool no_print(wxString &error_message)
 wxString send_label(bool all_plates)
 {
     if (prints_here()) return all_plates ? _L("Print all") : _L("Print plate");
-    const Target target = target_setting();
+    Target target = Target::Ask;
+    guarded("reading which app gets sliced plates", [&] { target = target_setting(); });
     if (target == Target::Ask)
         return all_plates ? _L("Send all to ...") : _L("Send to ...");
     return wxString::Format(all_plates ? _L("Send all to %s") : _L("Send to %s"), name_of(target));

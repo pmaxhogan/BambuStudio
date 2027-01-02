@@ -23,14 +23,18 @@
 #include <wx/dialog.h>
 #include <wx/sizer.h>
 
+#include "HandoffActions.hpp"
 #include "OnshapePanel.hpp"
 #include "PickerIsOpen.hpp"
 #include "onslicer/handoff/ForkSettings.hpp"
 #include "onslicer/process/Guard.hpp"
 #include "onslicer/shell/NativeDialog.hpp"
+#include "onslicer/shell/PlainLog.hpp"
 #include "onslicer/shell/SettingsFolder.hpp"
 
 namespace Slic3r { namespace GUI { namespace Onslicer {
+
+using Slic3r::Onslicer::guarded;
 
 static bool s_normal_folder = false;
 
@@ -81,12 +85,13 @@ bool select_shared_presets(GUI_App &app)
 
 bool presets_are_shared() { return Slic3r::Onslicer::presets_shared(); }
 
-wxSizer *create_sharing_row(wxWindow *parent)
+static void fill_sharing_row(wxBoxSizer *rows, wxWindow *parent)
 {
     // The measures of the other rows, see the top of Preferences.cpp.
     const wxString tooltip = _L("On: your own presets are the same files in both apps, and settings that you change in Bambu Studio are taken over when this app starts. "
                                 "Off: this app has presets and settings of its own.");
     auto *row = new wxBoxSizer(wxHORIZONTAL);
+    rows->Add(row, wxSizerFlags().Expand());
     row->AddSpacer(parent->FromDIP(64));
     row->SetMinSize(wxSize(-1, parent->FromDIP(24)));
     auto *title = new ::Label(parent, ::Label::Body_14, _L("Share presets and settings with Bambu Studio (from the next start on)"));
@@ -99,14 +104,18 @@ wxSizer *create_sharing_row(wxWindow *parent)
     box->SetToolTip(tooltip);
     const boost::filesystem::path own = data_dir();
     box->SetValue(::Onslicer::chosen_settings_mode(own, presets_are_shared() ? ::Onslicer::SettingsMode::Shared : ::Onslicer::SettingsMode::Own) == ::Onslicer::SettingsMode::Shared);
-    box->Bind(wxEVT_TOGGLEBUTTON, [box, own](wxCommandEvent &event) {
+    box->Bind(wxEVT_TOGGLEBUTTON, [box, parent, own](wxCommandEvent &event) {
+        event.Skip();
         bool saved = false;
-        Slic3r::Onslicer::guarded("saving the choice about sharing", [&] {
+        guarded("saving the choice about sharing", [&] {
             saved = Slic3r::Onslicer::ForkSettings(own).set(::Onslicer::share_setting_section(), ::Onslicer::share_setting_key(), box->GetValue());
         });
-        if (!saved)
+        guarded("the message about sharing", [&] {
+            if (saved)
+                return;
             box->SetValue(!box->GetValue());
-        event.Skip();
+            tell_later(parent, _L("The setting was not saved."));
+        });
     });
     row->Add(box, wxSizerFlags().CenterVertical().Border(wxRIGHT, parent->FromDIP(24)));
 
@@ -116,9 +125,13 @@ wxSizer *create_sharing_row(wxWindow *parent)
                                 "A preset that you delete here can come back when Bambu Studio syncs with your Bambu account."));
     note->SetForegroundColour(ThemeColor::TextSecondary);
     note->Wrap(parent->FromDIP(640 - 64 - 24));
-    auto *rows = new wxBoxSizer(wxVERTICAL);
-    rows->Add(row, wxSizerFlags().Expand());
     rows->Add(note, wxSizerFlags().Border(wxLEFT, parent->FromDIP(64)));
+}
+
+wxSizer *create_sharing_row(wxWindow *parent)
+{
+    auto *rows = new wxBoxSizer(wxVERTICAL);
+    guarded("the row about sharing", [&] { fill_sharing_row(rows, parent); });
     return rows;
 }
 
@@ -149,14 +162,22 @@ void add_onshape_tab(Notebook *tabs)
 {
     if (!wxGetApp().is_editor())
         return;
-    tabs->AddPage(new OnshapePanel(tabs), OnshapePanel::TITLE, std::string("tab_onshape_active"), std::string("tab_onshape_active"), false);
+    guarded("making the Onshape tab", [&] {
+        tabs->AddPage(new OnshapePanel(tabs), OnshapePanel::TITLE, std::string("tab_onshape_active"), std::string("tab_onshape_active"), false);
+    }, [](const std::string &why) {
+        tell_later(nullptr, _L("The Onshape tab could not be opened. Restart Onslicer to try again."));
+        ::Onslicer::open_plain_log(boost::filesystem::path(data_dir()) / "log"); // the tab opens it otherwise
+        ::Onslicer::plain_log("the Onshape tab could not be made: " + why);
+    });
 }
 
 void window_closes(Notebook *tabs)
 {
-    for (size_t page = 0; tabs != nullptr && page < tabs->GetPageCount(); ++page)
-        if (auto *panel = dynamic_cast<OnshapePanel *>(tabs->GetPage(page)))
-            panel->window_closes();
+    guarded("the end of the Onshape tab", [&] {
+        for (size_t page = 0; tabs != nullptr && page < tabs->GetPageCount(); ++page)
+            if (auto *panel = dynamic_cast<OnshapePanel *>(tabs->GetPage(page)))
+                panel->window_closes();
+    });
 }
 
 }}} // namespace Slic3r::GUI::Onslicer

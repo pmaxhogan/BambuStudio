@@ -23,6 +23,9 @@ namespace Onslicer {
 // goes on. Otherwise the fork has done its part, and the caller returns.
 using Slic3r::Onslicer::prints_here;
 
+// A message in a window, after the step that has a problem. Without `parent`, or when it is gone, over the main window.
+void tell_later(wxWindow *parent, const wxString &text);
+
 // Writes the current plate, or all plates, as a sliced file and opens it in the app from the settings.
 bool send_to(Plater *plater, bool all_plates);
 
