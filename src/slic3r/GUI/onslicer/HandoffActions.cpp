@@ -106,11 +106,13 @@ struct Question : MsgNoteDialog
     // The window moved to a screen with another scale.
     void on_dpi_changed(const wxRect &suggested_rect) override
     {
-        MsgNoteDialog::on_dpi_changed(suggested_rect);
-        if (m_space) {
-            m_space->AssignSpacer(FromDIP(BTN_SPACING), 0);
-            Layout();
-        }
+        guarded("the scale of the question about the app for sending", [&] {
+            MsgNoteDialog::on_dpi_changed(suggested_rect);
+            if (m_space) {
+                m_space->AssignSpacer(FromDIP(BTN_SPACING), 0);
+                Layout();
+            }
+        });
     }
     wxSizerItem *m_space{ nullptr };
 };
