@@ -357,6 +357,12 @@ class Release(Case):
         self.assertEqual(self.release(sha, OLD, 5), 0, self.output)
         self.assertEqual(self.latest(), [f"onslicer-v{OLD}-b5"])
 
+    def test_the_release_warns_about_older_builds(self):
+        self.push()
+        self.assertEqual(self.run_script("release.sh", "--dry-run", self.packages(OLD, 5), SHA=self.git("rev-parse", "HEAD"),
+                                         VERSION=OLD, BUILD="5"), 0, self.output)
+        self.assertIn("Do not open a project of this version with an older build of Onslicer", self.output)
+
     def test_the_notes_end_after_4_kb(self):
         for i in range(100, 300):  # more than a pipe holds
             self.git("commit", "-q", "--allow-empty", "-m", f"feat: {i} " + "x" * 990)
