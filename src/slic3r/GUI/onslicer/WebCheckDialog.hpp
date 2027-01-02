@@ -6,6 +6,7 @@
 #include <string>
 
 #include <wx/dialog.h>
+#include <wx/string.h>
 #include <wx/timer.h>
 
 class wxStaticText;
@@ -47,6 +48,10 @@ private:
     int                   m_strayed = 0;
     std::shared_ptr<bool> m_alive = std::make_shared<bool>(true);
 };
+
+// The user agent to set again when the app gives `view` upstream's one, as it does after a change of the theme: the check's
+// window keeps the name of this app, every other view gets `upstream`.
+wxString keep_own_name(const wxWindow *view, const wxString &upstream);
 
 }}} // namespace Slic3r::GUI::Onslicer
 

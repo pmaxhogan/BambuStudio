@@ -1000,6 +1000,7 @@ private:
 };
 
 #include "slic3r/GUI/onslicer/OwnTraces.hpp" // fork code
+#include "slic3r/GUI/onslicer/WebCheckDialog.hpp" // fork code
 wxDEFINE_EVENT(EVT_WEBVIEW_RECREATED, wxCommandEvent);
 
 static std::vector<wxWebView*> g_webviews;
@@ -1674,8 +1675,8 @@ void WebView::RecreateAll()
     wxString language_code = Slic3r::GUI::wxGetApp().current_language_code().BeforeFirst('_');
     language_code          = language_code.ToStdString();
     for (auto webView : g_webviews) {
-        webView->SetUserAgent(wxString::Format("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) BBL-Slicer/v%s (%s) BBL-Language/%s",
-                                               SLIC3R_VERSION, dark ? "dark" : "light", language_code.mb_str()));
+        webView->SetUserAgent(Slic3r::GUI::Onslicer::keep_own_name(webView, wxString::Format("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) BBL-Slicer/v%s (%s) BBL-Language/%s",
+                                               SLIC3R_VERSION, dark ? "dark" : "light", language_code.mb_str()))); // fork code
         webView->Reload();
     }
 }
