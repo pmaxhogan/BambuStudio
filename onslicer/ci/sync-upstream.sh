@@ -395,7 +395,8 @@ cmd_report() {
   local problems="" kind="" body issue old old_kind failed facts days
   # The merge is not done yet. With nothing to report, that is not the same as "in sync".
   local pending=false
-  # Nothing was learned about the merge today: "waits" (for a staging branch) or "runner".
+  # This run cannot say how the merge ends: "waits" (for a staging branch), "runner", or
+  # "prepare" (that job failed).
   local unknown="" kept="" section k carried=""
   # Every day, because a person may have pushed the last merge.
   disable_inherited || echo "::warning::The inherited workflows could not be checked."
@@ -496,7 +497,9 @@ gh workflow run onslicer-retry-lost-runner.yml --repo $GITHUB_REPOSITORY
           set_status "$SHA" failure "Build or tests failed"
           add "red-$TAG" "$TAG does not build with the fork's changes" "Merged, but the build or the tests failed. Fix it on \`$TARGET\` or on \`$BRANCH\`; the next sync picks it up." ;;
       esac ;;
-    *) add prepare-error "The sync failed before it could merge" "See the \`prepare\` job of the run." ;;
+    *)
+      unknown=prepare
+      add prepare-error "The sync failed before it could merge" "See the \`prepare\` job of the run." ;;
   esac
 
   issue=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --label "$LABEL" --limit 100 \

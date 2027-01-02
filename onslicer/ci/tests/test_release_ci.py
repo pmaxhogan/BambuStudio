@@ -1096,6 +1096,16 @@ class Sync(Case):
         self.assertNotIn("skipped-", issue["body"])
         self.assertIn("conflicts with the fork", issue["body"])
 
+    def test_a_failed_prepare_keeps_what_is_known_about_the_merge(self):
+        issue = self.conflict()
+        self.wait(STATE="", TAG="", CURRENT="", TARGET_SHA="")
+        for part in ("failed before it could merge", "conflicts with the fork", "a.cpp", "Pull request: #3"):
+            self.assertIn(part, issue["body"])
+        self.wait()
+        self.assertEqual(issue["state"], "open", self.output)
+        self.assertNotIn("failed before it could merge", issue["body"])
+        self.assertIn("conflicts with the fork", issue["body"])
+
     def test_a_mirror_error_that_is_gone_leaves_the_issue_at_the_next_run(self):
         issue = self.conflict()
         self.wait(MIRROR="error")
