@@ -45,7 +45,7 @@ WebCheckDialog::WebCheckDialog(wxWindow *parent, const std::string &url, const s
         m_browser->Bind(wxEVT_WEBVIEW_NAVIGATED, [this](wxWebViewEvent &) { safely([this] { on_page(); }); });
         // Only now is the web view there on Windows, and with it the cookies.
         // Later, because begin() asks the web view, which is not done from inside its own event.
-        m_browser->Bind(wxEVT_WEBVIEW_LOADED, [this](wxWebViewEvent &) { CallAfter([this] { safely([this] { begin(); }); }); });
+        m_browser->Bind(wxEVT_WEBVIEW_LOADED, [this](wxWebViewEvent &) { safely([this] { CallAfter([this] { safely([this] { begin(); }); }); }); });
     }
     SetSizer(sizer);
     SetSize(FromDIP(wxSize(800, 700)));

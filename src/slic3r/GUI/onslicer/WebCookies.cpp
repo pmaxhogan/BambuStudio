@@ -10,10 +10,13 @@
 
 #include <boost/nowide/convert.hpp>
 
+#include "onslicer/process/Guard.hpp"
+
 namespace Slic3r { namespace GUI { namespace Onslicer {
 
 using Microsoft::WRL::Callback;
 using Microsoft::WRL::ComPtr;
+using Slic3r::Onslicer::guarded;
 
 static ComPtr<ICoreWebView2CookieManager> cookie_manager(wxWebView *view)
 {
@@ -30,7 +33,7 @@ static void for_site(wxWebView *view, const std::string &domain, std::function<v
     ComPtr<ICoreWebView2CookieManager> manager = cookie_manager(view);
     if (!manager || FAILED(manager->GetCookies(boost::nowide::widen("https://cad." + domain + "/").c_str(),
                                                Callback<ICoreWebView2GetCookiesCompletedHandler>([manager, done](HRESULT result, ICoreWebView2CookieList *list) -> HRESULT {
-                                                   done(manager.Get(), SUCCEEDED(result) ? list : nullptr);
+                                                   guarded("the cookie of the check", [&] { done(manager.Get(), SUCCEEDED(result) ? list : nullptr); });
                                                    return S_OK;
                                                }).Get())))
         done(nullptr, nullptr);
@@ -74,11 +77,13 @@ void read_cookie(wxWebView *view, const std::string &name, const std::string &do
 void delete_cookie(wxWebView *view, const std::string &name, const std::string &domain, std::function<void()> done)
 {
     for_site(view, domain, [name, done](ICoreWebView2CookieManager *manager, ICoreWebView2CookieList *list) {
-        each(list, name, [manager](ICoreWebView2Cookie *cookie) {
-            manager->DeleteCookie(cookie);
-            return true;
+        guarded("deleting the cookie of the check", [&] {
+            each(list, name, [manager](ICoreWebView2Cookie *cookie) {
+                manager->DeleteCookie(cookie);
+                return true;
+            });
         });
-        done();
+        done(); // also when that failed: whoever waits goes on
     });
 }
 
