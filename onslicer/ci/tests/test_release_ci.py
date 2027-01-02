@@ -589,6 +589,10 @@ class Workflows(unittest.TestCase):
         self.assertIn("run-name: ${{ " + condition + "'Tests only, by hand' || '' }}", text)
         self.assertRegex(text, r"group: onslicer-ci-.*" + re.escape(condition + "'-tests' || ''"))
 
+    def test_runs_by_hand_off_the_main_branch_have_a_group_for_each_commit(self):
+        part = "github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/onslicer' && format('-{0}', github.sha) || ''"
+        self.assertRegex(self.text("onslicer-ci.yml"), r"group: onslicer-ci-.*" + re.escape("${{ " + part + " }}") + "\n")
+
     def test_names_that_the_scripts_look_for(self):
         self.assertRegex(self.text("onslicer-sync-upstream.yml"), r"\n  build:\n    name: Build\n")
         self.assertIn("name: Mirror master\n", self.text("onslicer-sync-upstream.yml"))

@@ -75,6 +75,9 @@ only call it cancelled. It also has an hourly schedule, but GitHub can run sched
 Finished jobs keep their results. The summary of the run says since when it is waiting. A green Intel job says nothing
 about arm64; the sync and the releases need the arm64 one.
 
+Off `onslicer`, a newer commit does not cancel a full build started by hand, but the next push still cancels a retried
+run of a push. Once the branch has moved, no further try starts for the older commit.
+
 CMake is pinned in `.github/actions/onslicer-toolchain`; the reasons are in that file.
 
 ### Updates of the actions
